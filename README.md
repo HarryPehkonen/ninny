@@ -159,23 +159,23 @@ python3 -m ninny verdict runs/roman/<arm>
 ```
 
 Step 2 prints a record; step 3 is the artifact's verdict and step 4 the handback's, and both are
-run by hand, per run. `--provider` may be omitted: it defaults to `local`, whose endpoint
-`python3 -m ninny doctor` prints. A real run of
-the shipped example task, `tasks/roman`, on `deepseek/deepseek-v4.1-flash`, sandboxed with bubblewrap, defaults
-throughout (paths shortened; the record holds absolute ones):
+pay for it. `--provider` may be omitted: it defaults to `local`, whose endpoint
+`python3 -m ninny doctor` prints. The summary line has this shape; every number in it comes from
+the record, and the record is read after the process exits:
 
 ```
-=== Submitted ===
-exit=Submitted  steps=9  api_calls=9  cost=$0.0027
-tokens: in=36960 out=3740
-test-first: red-first  (red_step=4 (exit 1), first_src_step=5, writes=2, noop_writes=0, refusals=0, bypasses=0, suite_frozen=yes (sealed at step 4, reported only))
-  diff:       1 added, 1 changed, 0 deleted (+182 -5)
-  log:        ~/.local/state/ninny/logs/20261022-164648-run-redkind-r1.log
+test-first: <verdict>  (red_step=<step> (exit <code>), first_src_step=<step>,
+                        writes=<n>, noop_writes=<n>, refusals=<n>, bypasses=<n>,
+                        suite_frozen=<note>)
+  diff:       <added>, <changed>, <deleted> (+<lines> -<lines>)
+  log:        <the durable transcript>
 ```
 
+The artifact is a separate, hand-run judgement of the tree the run left behind:
+
 ```
-$ python3 -m ninny check --task tasks/roman --tree runs/roman/redkind-r1/tree
-ACCEPTANCE: 9 tests, 0 failed
+$ python3 -m ninny check --task tasks/roman --tree runs/roman/<arm>/tree
+ACCEPTANCE: <n> tests, 0 failed
 GATE PASSED
 exit 0
 ```
@@ -744,14 +744,15 @@ runs the full one. Deliberate bypass: `--no-verify`.
 
 | stage | ~cost | the claim it keeps honest |
 |---|---|---|
-| `tree` | 0.0 s | the tree is source: no tracked bytecode, no staged-check residue inside a task (this repo lost 1.28 GB to that), no untracked files. `CI_REQUIRE_CLEAN=1`, which `pre-push` exports, also refuses uncommitted edits to tracked files. |
-| `tests` | 0.5 s | the suite passes — and Ninny's **own** exit-code contract is applied to Ninny: `0` ran and passed, `1` ran and failed, `2` nothing ran. `python3 -m unittest` prints `NO TESTS RAN` and **exits 0**, so a suite that quietly stopped being collected would otherwise read as green. |
-| `stdlib` | 0.6 s | every module under `ninny/` imports with no site-packages, and the suite runs under `python3 -S` too. This is the stage that fails if a third-party import ever appears. |
-| `tasks` | 20 s | every task and example still **verifies**: the oracle RED on the stub tree, GREEN on the answer key. `bits` (CMake + GoogleTest) and `roman-cli` dominate, and a first run on a cold build cache costs ~55 s — that first number is a measurement of the cache, not of the gate. |
+| `tree` | ~0.1 s | the tree is source: no tracked bytecode, no staged-check residue inside a task (this repo lost 1.28 GB to that), no untracked files. `CI_REQUIRE_CLEAN=1`, which `pre-push` exports, also refuses uncommitted edits to tracked files. |
+| `tests` | ~10 s | the suite passes — and Ninny's **own** exit-code contract is applied to Ninny: `0` ran and passed, `1` ran and failed, `2` nothing ran. `python3 -m unittest` prints `NO TESTS RAN` and **exits 0**, so a suite that quietly stopped being collected would otherwise read as green. |
+| `stdlib` | ~10 s | every module under `ninny/` imports with no site-packages, and the suite runs under `python3 -S` too. This is the stage that fails if a third-party import ever appears. |
+| `tasks` | ~30-90 s | every task and example still **verifies**: the oracle RED on the stub tree, GREEN on the answer key. `bits` (CMake + GoogleTest) and `roman-cli` dominate, and a first run on a cold build cache costs ~55 s — that first number is a measurement of the cache, not of the gate. |
 
-Costs are warm; a cold first run roughly triples the cheap stages and the `tasks` one. Tiers:
-`fast` = `tree tests stdlib` (~1 s, for the commit hook); `full` = all four (~21 s warm, ~57 s
-cold, for `push`, a hand run, and the publish path). `kit-ci --list` prints the stage list from
+Costs vary with load and with the build cache; the numbers above are what this machine measured
+warm, and a cold first run is slower. Tiers: `fast` = `tree tests stdlib` (~20 s, for the commit
+hook); `full` = all four (~1-2 min warm, longer cold, for `push`, a hand run, and the publish
+path). `kit-ci --list` prints the stage list from
 the same parse the run uses.
 
 Two things worth knowing before you trust a green:
