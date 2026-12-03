@@ -164,8 +164,11 @@ has stopped matching the repository.
 Everything is under `runs/<subject>/<arm>/`:
 
 - `trajectory.json`, `trajectory.md` -- the record: every step, the verdict word, `red_step`,
-  `first_src_step`, `writes`, `told`, `test_runs`, `harness_runs`, `suite_frozen_since_red`,
-  `bypass_detected`, the diff stat, the cost, and the spec/tree hashes the run started from.
+  `first_src_step`, `write_steps`, `noop_writes`, `told`, `test_runs`, `harness_runs`,
+  `suite_frozen_since_red`, `bypass_detected`, the diff stat, the cost, and the spec/tree
+  hashes the run started from. `write_steps` is read from the tree -- a shell write and a
+  deletion count, a write that changed nothing does not -- so it names what was mutated, not
+  what a tool claimed.
 - `diff.patch` -- what changed, against the commit the run was staged at. This is the
   deliverable.
 - `result.json` -- the record's machine-readable front matter, written INCREMENTALLY while the

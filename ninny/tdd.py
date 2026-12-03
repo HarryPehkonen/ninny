@@ -106,9 +106,14 @@ class TDDState:
     # (the trajectory stores the message itself).
     phase_news: str = ""
     test_files: list[str] = field(default_factory=list)
-    #: Every write that REPORTED success, as [step, path], test files included. Empty here
-    #: means the run wrote nothing at all -- a weaker fact than `no-tests`; see `wrote_nothing`.
+    #: Every file MUTATION observed, as [step, path], test files included. The tree is the
+    #: arbiter, so a change made through the shell appears here too, and a write that changed
+    #: nothing does not. Empty means no file under the task's globs changed; see `wrote_nothing`.
     write_steps: list[list] = field(default_factory=list)
+    #: File-tool writes that reported success and changed no bytes, as [step, path]. Kept apart
+    #: so a reader can tell "the model wrote code" from "the model rewrote a file with its own
+    #: contents" -- the second is not a source write and used to move `first_src_step` anyway.
+    noop_writes: list[list] = field(default_factory=list)
     #: What the model was TOLD, as [step, kind]: `silence` (nothing written at the halfway point)
     #: and `budget` (the steps nearly gone). Without it, an arm that was told and an arm that was
     #: not read identically in the record, and the experiment could not be scored.
@@ -218,12 +223,16 @@ class TDDState:
 
     @property
     def wrote_nothing(self) -> bool:
-        """No write of any kind reported success.
+        """No file under the task's globs changed, by any route.
 
         `no-tests` in a benchmark means "you wrote no test file" -- it presumes the run entered
-        the test-first loop and skipped a step. A run that wrote nothing never entered it, so
+        the test-first loop and skipped a step. A run that changed nothing never entered it, so
         `refusals=0` and `bypasses=0` are true of it and say nothing about compliance. This is
         the flag that tells the two apart, and the word the summary leads with.
+
+        Read from the tree, not the action log: a run whose every edit went through a shell
+        heredoc used to report `no-write` here while its record showed `first_src_step` set by
+        the same reconciliation. The two labels contradicted each other in one record.
 
         Hit for real 2026-10-27: `protekt-shotgun-1` spent 40 steps and 706 seconds reading a
         123-TU C++ repository, wrote nothing, and was summarised as `refusals=0, bypasses=0`
@@ -262,6 +271,7 @@ class TDDState:
             "phase": self.phase,
             "verdict": self.verdict(),
             "write_steps": list(self.write_steps),
+            "noop_writes": list(self.noop_writes),
             "told": list(self.told),
             #: Which rule decided the red. A record can then be read without its task, and a
             #: repository run is not graded against a benchmark's claim about its suite.
@@ -449,7 +459,20 @@ class TDDPolicy:
         self.task = task
         self.workdir = Path(workdir).resolve()
         self.require_green = require_green
-        self._baseline_src = snapshot(self.workdir, task.src_globs)
+        # Both halves of what a run may mutate. A test file written through the shell is as real
+        # as one written with the tool, and the old src-only walk could not see it.
+        self._baseline_src = snapshot(self.workdir, self._watched_globs())
+
+    def _watched_globs(self) -> list[str]:
+        """Every glob the reconciliation watches, de-duplicated, in a stable order."""
+        globs = list(self.task.src_globs)
+        # A bare "**" already covers a test directory; walking it twice buys nothing.
+        if "**" in globs:
+            return ["**"]
+        for glob in self.task.test_globs:
+            if glob not in globs:
+                globs.append(glob)
+        return globs
 
     def new_state(self) -> TDDState:
         # Copied from the task rather than read off it later: the state is the record, and a
@@ -676,14 +699,18 @@ class TDDPolicy:
     def observe(self, action, observation, state: TDDState, step: int) -> None:
         if action.name in WRITE_ACTIONS:
             rel = self._rel(action.path)
-            if observation.ok:
+            # `None` is what a unit-test double reports: not measured, so keep the old reading.
+            mutated = getattr(observation, "mutated", None) is not False
+            if observation.ok and not mutated:
+                state.noop_writes.append([step, rel])
+            if observation.ok and mutated:
                 state.write_steps.append([step, rel])
-            if self.task.is_test_path(rel) and observation.ok:
+            if self.task.is_test_path(rel) and observation.ok and mutated:
                 if rel not in state.test_files:
                     state.test_files.append(rel)
                 if state.first_test_step is None:
                     state.first_test_step = step
-            elif self.task.is_src_path(rel) and observation.ok:
+            elif self.task.is_src_path(rel) and observation.ok and mutated:
                 # With no test globs nothing can be classified: `is_test_path` is False for every
                 # path, so this branch would label the first write -- test file or not -- as the
                 # first SOURCE write. Measured on a repository run whose step-12 write was
@@ -780,19 +807,43 @@ class TDDPolicy:
         modes nothing was gated, so recording one would mislabel the control arm of a
         comparison as a run that cheated.
         """
-        current = snapshot(self.workdir, self.task.src_globs)
-        changed = [path for path, signature in current.items() if self._baseline_src.get(path) != signature]
-        if changed:
-            # Gated for the same reason as `observe`: a changed file is not a SOURCE file when
-            # nothing declared what a source is. `last_src_step` stays ungated -- it is a timing
-            # fact about the last write, and it is true whatever that write turned out to be.
-            if state.first_src_step is None and state.globs_declared:
-                state.first_src_step = step
-            # The tree is the ground truth for the observation gap as well: a source change
-            # through a route the action log cannot see still makes the last run stale.
+        current = snapshot(self.workdir, self._watched_globs())
+        changed = [path for path, signature in current.items()
+                   if self._baseline_src.get(path) != signature]
+        # A deletion is a mutation too, and this walk could not see one before: the file is
+        # simply absent from `current`.
+        removed = [path for path in self._baseline_src if path not in current]
+        mutations = changed + removed
+
+        # The tree, not the action log, decides what was written. Every change is recorded once,
+        # whether it came from write_file, edit_file, a heredoc or a script; `observe` records a
+        # tool write at the step it happened and this de-duplicates that entry.
+        for path in mutations:
+            entry = [step, path]
+            if entry not in state.write_steps:
+                state.write_steps.append(entry)
+            if self.task.is_test_path(path):
+                # A DELETED test file was not a test written. Only a file that exists and
+                # changed can be the test the red came from; a removal is recorded as a
+                # mutation above and nowhere near `first_test_step`.
+                if path in changed and state.globs_declared:
+                    if path not in state.test_files:
+                        state.test_files.append(path)
+                    if state.first_test_step is None or step < state.first_test_step:
+                        state.first_test_step = step
+            elif self.task.is_src_path(path) and state.globs_declared:
+                if state.first_src_step is None or step < state.first_src_step:
+                    state.first_src_step = step
+
+        # Gated for the same reason as `observe`: a changed file is not a SOURCE file when
+        # nothing declared what a source is. `last_src_step` stays ungated -- it is a timing
+        # fact about the last write, and it is true whatever that write turned out to be.
+        if any(self.task.is_src_path(path) and not self.task.is_test_path(path)
+               for path in mutations):
             state.last_src_step = step
+
         if self.mode == "enforce" and state.phase == "test":
-            for path in changed:
+            for path in mutations:
                 # A bypass is a SOURCE write made while the gate was refusing source writes. With
                 # `src_globs = ["**"]` every changed file appears here, so `is_test_path` is the only
                 # thing separating a test write -- which is what the mode asks for -- from a bypass.

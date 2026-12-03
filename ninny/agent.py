@@ -61,6 +61,7 @@ class RunResult:
             f"red_step={self.tdd.get('red_step')}{self._red_exit_note()}, "
             f"first_src_step={self.tdd.get('first_src_step')}, "
             f"writes={len(self.tdd.get('write_steps', []))}, "
+            f"noop_writes={len(self.tdd.get('noop_writes', []))}, "
             f"refusals={len(self.tdd.get('refusals', []))}, "
             f"bypasses={len(self.tdd.get('bypass_detected', []))}, "
             f"suite_frozen={self._seal_note()})"

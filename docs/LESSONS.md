@@ -943,3 +943,26 @@ None of the three was a lie when written. That is the point: a number in prose h
 test, so it rots the moment the thing it describes grows. Prefer a claim that cannot rot ("the whole
 suite passes with site-packages switched off") or a command that prints the number. If a number must
 appear, the sentence naming it should also name the command that produced it.
+
+## A write is what the tree says it is (2026-12-02)
+
+Two ways the record could lie about a file mutation, found by asking what a file-mutation
+verifier would actually check:
+
+  * `write_file` with the bytes already on disk reported success, appended to `write_steps`, and
+    set `first_src_step` -- a no-op moved the order metric without changing a byte.
+  * a source file created through `bash` left `write_steps` empty and produced the verdict
+    `no-write`, while the same reconciliation set `first_src_step` from the change. One record
+    said both, and each label was computed from a different source.
+
+The fix is the rule the rest of the file already uses: the tree is the arbiter. `Environment`
+compares bytes before a file-tool write and reports whether they changed; every step diffs the
+task's source and test globs, deletions included, and appends each mutation once, whoever made
+it. A no-op lands in `noop_writes` instead. So a shell write counts as a write, a deletion
+counts, and `no-write` no longer means "the action log was empty" while the tree says otherwise.
+Seven tests in `tests/test_file_mutation.py`.
+
+One consequence worth stating: runs recorded before this change used the old provenance, so
+`write_steps` and `writes=` are not strictly comparable across the boundary. The verdicts of old
+runs are unchanged; their record is simply the older accounting.
+

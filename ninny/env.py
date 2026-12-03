@@ -95,6 +95,10 @@ class Observation:
     output: str
     note: str = ""
     tests: int | None = None
+    #: Whether a file-tool write actually changed bytes. None means "not measured here" -- a
+    #: shell command, a read, a test run. The tree is the arbiter for those; this field only
+    #: stops a no-op write from being counted as a write.
+    mutated: bool | None = None
 
     def render(self) -> str:
         head = self.note or ("ok" if self.ok else "failed")
@@ -166,11 +170,15 @@ class Environment:
         if target.is_dir():
             raise ActionError(f"{path!r} is a directory")
         target.parent.mkdir(parents=True, exist_ok=True)
+        before = target.read_bytes() if target.is_file() else None
         target.write_text(content)
+        mutated = before != content.encode()
         rel = target.relative_to(self.workdir)
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
-        return Observation(ok=True, exit_code=0, output=f"wrote {rel} ({len(content)} bytes, {lines} lines)",
-                           note="ok")
+        change = "" if mutated else " (no change)"
+        return Observation(ok=True, exit_code=0,
+                           output=f"wrote {rel} ({len(content)} bytes, {lines} lines){change}",
+                           note="ok", mutated=mutated)
 
     def edit_file(self, path: str, old_string: str, new_string: str) -> Observation:
         """Replace one exact occurrence. Zero or several is a refusal, never a guess.
@@ -201,11 +209,14 @@ class Environment:
                 f"old_string appears {found} times in {path!r} -- include more of the "
                 "surrounding text so the match is unique"
             )
-        target.write_text(text.replace(old_string, new_string, 1))
+        updated = text.replace(old_string, new_string, 1)
+        target.write_text(updated)
+        mutated = updated != text
         rel = target.relative_to(self.workdir)
+        change = "" if mutated else " (no change)"
         return Observation(ok=True, exit_code=0,
-                           output=f"edited {rel} (1 replacement, {len(old_string)} -> {len(new_string)} chars)",
-                           note="ok")
+                           output=f"edited {rel} (1 replacement, {len(old_string)} -> {len(new_string)} chars){change}",
+                           note="ok", mutated=mutated)
 
     def read_file(self, path: str, start=None, end=None) -> Observation:
         target = self.resolve(path, for_write=False)

@@ -468,6 +468,13 @@ Every run ends with a verdict:
 `run_tests` is a **first-class action**, which is what makes a RED observation a harness
 event rather than a guess at the model's shell history.
 
+What counts as a write is read from the **tree**, not the action log. `write_steps` lists every
+file change and when it happened, including one made through a shell heredoc or a script, and
+including a deletion; `noop_writes` lists file-tool writes that reported success and changed no
+bytes. A no-op write does not set `first_src_step`, and a run whose every change came through
+`bash` is not reported as `no-write` -- it used to be both at once, which is how a record could
+say `no-write` beside a `first_src_step` it had set itself.
+
 That event is a **contract on the exit code**, because the harness will not read compiler
 output to decide whether a test really failed:
 

@@ -20,14 +20,21 @@
 - **An oracle script's exit status is its LAST command's.** An `echo` after the `grep`
   makes every verdict a pass. `verify-task` catches it in plain words ("it passes on the
   tree the agent starts from, so it grades nothing").
-- **A run must not hand back a red tree**: if the last `run_tests` exited non-zero the
-  submit is refused once, in EVERY `--tdd` mode, with no opt-out. It is a
-  quality guarantee, not a test-first rule, so it is not conditional on the mode.
+- **A red tree is refused once**: if the last `run_tests` exited non-zero the submit is
+  refused once, in EVERY `--tdd` mode. The rule cannot be switched off, and the second
+  submit is allowed -- a refusal loop the model cannot escape measures nothing. It is a
+  quality nudge, not a test-first rule, so it is not conditional on the mode.
 - **The write gate can be routed around — trust the TREE, not the action log.** Both live
   bypasses smuggled a source change through an intermediary: a script written into the
   tree root and run (`python3 patch_x.py && rm patch_x.py`), and a `python3 - <<'EOF'`
   heredoc. The path detector can read neither. `snapshot()` reconciliation against the
   tree caught both, which is why the tree is the arbiter of what happened.
+- **A write that reported success may have changed nothing.** A `write_file` with the bytes
+  already on disk used to count as a write and set `first_src_step`; a source file created
+  by `bash` used to leave `write_steps` empty and produce `no-write` while the same
+  reconciliation set `first_src_step`. `write_steps` is now read from the tree and includes
+  shell writes and deletions, and `noop_writes` names the writes that changed nothing. Read
+  both before quoting "the model wrote N files".
 - **To ask whether an arm's own tests have teeth**: patch the module the tests import
   BEFORE they import it, run the arm's own `test_cmd`, and see whether the suite goes red.
   Twenty arms against six seeded wrong answers took 19 s and produced a number no other
