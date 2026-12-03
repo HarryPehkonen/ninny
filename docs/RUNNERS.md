@@ -14,7 +14,7 @@ they were the only two whose case count never reached the record:
 | what went wrong | what it cost |
 |---|---|
 | `tasks/bits` refused the edit its own README required | the task was unsolvable |
-| `tasks/intset` reported a genuine red as exit 2, because its guard matched Cargo's `error: test failed, to rerun pass ...` | the task was unsolvable under `--tdd enforce` |
+| `tasks/intset` reported a genuine red as exit 2, because its guard matched Cargo's `error: test failed, to rerun pass ...` | under the old `enforce` mode the task was unsolvable |
 | `tasks/intset`'s README said to write `tests/own/*.rs`, which Cargo never compiles | an agent following it could not bank a red |
 | `tasks/intset`'s `frozen.sha256` was empty, and the oracle still printed "every frozen file is unchanged" | a vacuous pass in the oracle itself |
 | `tasks/roman` answers 1 (a red) for a suite that does not import | a broken suite could be banked as evidence |

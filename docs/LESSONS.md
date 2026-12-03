@@ -5,11 +5,12 @@ This file is the record: what was measured, what was learned, what was kept, wha
 and what is still open. It is the reference for anyone (including a future me) tempted to
 re-run the experiments or re-add the scaffolding.
 
-**Status: a dated lab notebook, not a current statement of what Ninny enforces.** The default
-run is `--tdd request`: the prompt asks for test-first and the record measures it, and the gate
-refuses nothing. Enforcement exists only under `enforce` and `split`, and only at the two file
-tools. Several numbers below predate the exit-code contract and are marked inflated; they were
-never re-run. Where this file and the code disagree, the code is right.
+**Status: a dated lab notebook, not a current statement of what Ninny does.** There is one run
+shape now: the record measures whether a failing test came before the source, and nothing is
+refused to order the work. The `--tdd` modes described below were removed on 2026-12-02; those
+sections are history, not instructions. Several numbers predate the exit-code contract and are
+marked inflated; they were never re-run. Where this file and the code disagree, the code is
+right.
 
 ## What Ninny is
 
@@ -977,3 +978,22 @@ its text is documented as a claim the gate does not support. One test changed wi
 `DefaultPromptModeTests` was asserting the false statement, and now asserts the default says
 it is not enforced.
 
+
+## The switch is gone (2026-12-02)
+
+The `--tdd` modes were removed, and the module that remains is the recorder. The reason is not
+that the modes crashed; it is that the promise could not be kept. `enforce` refused `write_file`
+and `edit_file` until a red, `split` sealed the suite read-only, `reverse` required tests before
+submit -- but a shell command could write around any of them, and the default rendered the
+enforced wording with no gate behind it. A flag that says "enforced" and covers two of five
+actions is a claim the harness cannot support.
+
+What stayed is what worked: the exit-code contract, the order record, the mutation account, the
+suite comparison at handback, the phases, and the verdict. What went with the modes: the gate,
+the read-only binds, the bypass field's meaning, `--tdd`, `--tdd-prompt`, and the 2x2 material
+that justified them. Old records keep their fields; the verdict still reads them; new records
+carry the same `tdd` block without a `mode`.
+
+The credibility fix and the behaviour change are the same act: nothing is promised that the
+record cannot show. If enforcement is ever wanted again, it should arrive as a new, measured
+experiment with its own name, not as a default that lies.

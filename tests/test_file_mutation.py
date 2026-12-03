@@ -50,8 +50,8 @@ class MutationBase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def policy(self, mode: str = "request") -> TDDPolicy:
-        return TDDPolicy(mode, self.task, self.work)
+    def policy(self) -> TDDPolicy:
+        return TDDPolicy(self.task, self.work)
 
     def run_action(self, policy, state, action, step):
         observation = self.env.execute(action)

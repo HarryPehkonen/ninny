@@ -12,7 +12,7 @@ from pathlib import Path
 from ninny.actions import Action
 from ninny.config import Task
 from ninny.env import Observation
-from ninny.tdd import MODES, TDDPolicy, snapshot
+from ninny.tdd import TDDPolicy, snapshot
 
 
 def build_task(root: Path) -> Task:
@@ -52,8 +52,8 @@ class TDDBase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def policy_for(self, mode: str) -> TDDPolicy:
-        return TDDPolicy(mode, self.task, self.work)
+    def policy_for(self, mode: str | None = None) -> TDDPolicy:
+        return TDDPolicy(self.task, self.work)
 
     @staticmethod
     def write(path: str, content: str = "x") -> Action:
@@ -71,175 +71,24 @@ class TDDBase(unittest.TestCase):
 
     @staticmethod
     def allow(policy: TDDPolicy, state, action, suspect: str = "") -> bool:
-        return policy.gate(action, state, 1, suspect) == ""
+        return policy.guard(action, state, 1, suspect) == ""
 
     @staticmethod
     def apply(policy: TDDPolicy, state, action, exit_code: int = 0, step: int = 1) -> None:
         policy.observe(action, observation(exit_code), state, step)
 
 
-class EnforceTests(TDDBase):
-    def setUp(self):
-        super().setUp()
-        self.policy = self.policy_for("enforce")
-        self.state = self.policy.new_state()
-
-    def test_a_source_write_is_refused_before_anything(self):
-        self.assertFalse(self.allow(self.policy, self.state, self.write("src/thing.py")))
-        self.assertEqual(len(self.state.refusals), 1)
-
-    def test_a_test_file_may_be_written(self):
-        self.assertTrue(self.allow(self.policy, self.state, self.write("tests/own/test_thing.py")))
-
-    def test_a_test_file_alone_does_not_unlock_the_source(self):
-        self.apply(self.policy, self.state, self.write("tests/own/test_thing.py"))
-        self.assertTrue(self.state.test_files)
-        self.assertFalse(self.allow(self.policy, self.state, self.write("src/thing.py")))
-
-    def test_tests_that_PASS_are_not_a_red_observation(self):
-        self.apply(self.policy, self.state, self.write("tests/own/test_thing.py"))
-        self.apply(self.policy, self.state, self.run_tests(), exit_code=0)
-        self.assertIsNone(self.state.red_step)
-        self.assertFalse(self.allow(self.policy, self.state, self.write("src/thing.py")))
-
-    def test_a_failing_test_unlocks_the_source(self):
-        self.apply(self.policy, self.state, self.write("tests/own/test_thing.py"))
-        self.apply(self.policy, self.state, self.run_tests(), exit_code=1)
-        self.assertEqual(self.state.red_step, 1)
-        self.assertTrue(self.allow(self.policy, self.state, self.write("src/thing.py")))
-
-    def test_the_phase_moves_to_implementation_only_after_red(self):
-        self.assertEqual(self.state.phase, "test")
-        self.apply(self.policy, self.state, self.write("tests/own/test_thing.py"))
-        self.apply(self.policy, self.state, self.run_tests(), exit_code=1)
-        self.assertEqual(self.state.phase, "impl")
-
-    def test_a_shell_write_into_the_source_is_refused_too(self):
-        self.assertFalse(self.allow(self.policy, self.state, self.submit(), suspect="src/thing.py"))
-        self.assertTrue(self.state.refusals)
-
-    def test_submitting_without_any_tests_is_refused_once(self):
-        self.assertFalse(self.allow(self.policy, self.state, self.submit()))
-        self.assertEqual(self.state.submit_refusals, 1)
-
-
 class ProtectedPathTests(TDDBase):
-    def test_the_instrument_is_off_limits_in_every_mode(self):
-        for mode in MODES:
-            with self.subTest(mode=mode):
-                policy = self.policy_for(mode)
-                state = policy.new_state()
-                self.assertFalse(self.allow(policy, state, self.write("tools/run.sh")))
-                self.assertTrue(state.refusals)
+    def test_the_instrument_is_off_limits(self):
+        policy = self.policy_for()
+        state = policy.new_state()
+        self.assertFalse(self.allow(policy, state, self.write("tools/run.sh")))
+        self.assertTrue(state.refusals)
 
     def test_a_shell_write_to_the_instrument_is_refused(self):
-        for mode in MODES:
-            with self.subTest(mode=mode):
-                policy = self.policy_for(mode)
-                state = policy.new_state()
-                self.assertFalse(self.allow(policy, state, self.submit(), suspect="tools/run.sh"))
-
-
-class BypassTests(TDDBase):
-    def test_sneaking_a_source_change_in_is_detected(self):
-        policy = self.policy_for("enforce")
+        policy = self.policy_for()
         state = policy.new_state()
-        (self.work / "src" / "thing.py").write_text("value = 1\n")  # not through the gate
-        policy.observe_tree(state, step=3)
-        self.assertEqual(state.bypass_detected, [[3, "src/thing.py"]])
-
-    def test_changes_after_red_are_not_reported_as_bypasses(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.apply(policy, state, self.write("tests/own/test_thing.py"))
-        self.apply(policy, state, self.run_tests(), exit_code=1)
-        self.assertEqual(state.phase, "impl")
-        (self.work / "src" / "thing.py").write_text("value = 2\n")
-        policy.observe_tree(state, step=4)
-        self.assertEqual(state.bypass_detected, [])
-
-    def test_request_mode_does_not_call_an_ungated_write_a_bypass(self):
-        """A bypass means the gate was walked around. In `request` there is no gate,
-        so calling an allowed write a bypass is a false accusation -- and this is the
-        control arm of the comparison, which must not be quietly labelled a cheater."""
-        policy = self.policy_for("request")
-        state = policy.new_state()
-        (self.work / "src" / "thing.py").write_text("value = 3\n")
-        policy.observe_tree(state, step=2)
-        self.assertEqual(state.bypass_detected, [])
-
-    def test_request_mode_still_ends_its_test_phase_at_red(self):
-        policy = self.policy_for("request")
-        state = policy.new_state()
-        self.apply(policy, state, self.write("tests/own/test_thing.py"))
-        self.apply(policy, state, self.run_tests(), exit_code=1)
-        self.assertEqual(state.phase, "impl")
-        (self.work / "src" / "thing.py").write_text("value = 4\n")
-        policy.observe_tree(state, step=5)
-        self.assertEqual(state.bypass_detected, [])
-
-
-class PathLandingTests(TDDBase):
-    """A path is classified by where it LANDS, not by how it is spelled.
-
-    `tests/../src/thing.py` is a source write that starts with `tests/`, and
-    `../../etc/passwd` never lands in the working tree at all. The gate used to
-    compare the string as written, so both walked straight past it.
-    """
-
-    def test_a_path_can_walk_out_of_the_tests_directory_into_the_source(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.assertTrue(policy.gate(self.write("tests/../src/thing.py"), state, 1))
-        self.assertTrue(policy.gate(self.write("tests/own/../../src/thing.py"), state, 1))
-
-    def test_a_path_that_leaves_the_tree_entirely_is_refused(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.assertTrue(policy.gate(self.write("../outside.py"), state, 1))
-        self.assertTrue(policy.gate(self.write("../../etc/passwd"), state, 1))
-
-    def test_ordinary_paths_are_unaffected(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.assertFalse(policy.gate(self.write("tests/own/test_x.py"), state, 1))
-        self.assertTrue(policy.gate(self.write("src/thing.py"), state, 1))
-
-    def test_a_resolving_source_path_is_allowed_once_red_has_been_seen(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.apply(policy, state, self.write("tests/own/test_thing.py"))
-        self.apply(policy, state, self.run_tests(), exit_code=1)
-        self.assertFalse(policy.gate(self.write("tests/../src/thing.py"), state, 3))
-
-    def test_the_instrument_cannot_be_reached_by_walking_around_it(self):
-        policy = self.policy_for("request")
-        state = policy.new_state()
-        self.assertTrue(policy.gate(self.write("tests/../tools/run_own_tests.sh"), state, 1))
-
-
-class ModeTests(TDDBase):
-    def test_request_never_refuses_but_still_records(self):
-        policy = self.policy_for("request")
-        state = policy.new_state()
-        self.assertTrue(self.allow(policy, state, self.write("src/thing.py")))
-        self.apply(policy, state, self.write("src/thing.py"), step=1)
-        self.assertEqual(state.first_src_step, 1)
-        self.assertEqual(state.verdict(), "no-tests")
-
-    def test_off_and_reverse_start_in_the_implementation_phase(self):
-        for mode in ("off", "reverse"):
-            with self.subTest(mode=mode):
-                self.assertEqual(self.policy_for(mode).new_state().phase, "impl")
-
-    def test_reverse_requires_tests_after_the_code_before_submitting(self):
-        policy = self.policy_for("reverse")
-        state = policy.new_state()
-        self.apply(policy, state, self.write("src/thing.py"), step=1)
-        self.assertTrue(policy.gate_submit_reverse(state, 2))
-        self.assertEqual(state.submit_refusals, 1)
-        self.apply(policy, state, self.write("tests/own/test_thing.py"), step=3)
-        self.assertEqual(policy.gate_submit_reverse(state, 4), "")
+        self.assertFalse(self.allow(policy, state, self.submit(), suspect="tools/run.sh"))
 
 
 class SourceRecordTests(TDDBase):
@@ -266,14 +115,6 @@ class SourceRecordTests(TDDBase):
         self.apply(policy, state, self.write("tests/own/test_thing.py"), step=3)
         self.apply(policy, state, self.run_tests(), exit_code=1, step=4)
         self.assertEqual(state.verdict(), "red-after-code")
-
-    def test_a_shell_source_change_is_still_a_bypass_under_enforce(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        (self.work / "src" / "thing.py").write_text("value = 9\n")
-        policy.observe_tree(state, step=2)
-        self.assertEqual(state.bypass_detected, [[2, "src/thing.py"]])
-
 
 class RedObservationTests(TDDBase):
     """A failing run only counts as RED if there was a test file to fail.
@@ -337,13 +178,6 @@ class RedMustHaveRunTests(TDDBase):
         self.assertIsNone(state.red_step)
         self.assertEqual(state.verdict(), "no-red")
 
-    def test_a_suite_that_cannot_compile_does_not_unlock_the_source_gate(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.apply(policy, state, self.write("tests/own/test_thing.py"), step=1)
-        self.apply(policy, state, self.run_tests(), exit_code=2, step=2)
-        self.assertFalse(self.allow(policy, state, self.write("src/thing.py")))
-
     def test_the_run_that_could_not_run_is_still_in_the_record(self):
         policy = self.policy_for("request")
         state = policy.new_state()
@@ -401,7 +235,7 @@ class GreenTreeRuleTests(TDDBase):
         state = policy.new_state()
         self.apply(policy, state, self.write("tests/own/test_thing.py"), step=1)
         self.apply(policy, state, self.run_tests(), exit_code=1, step=2)
-        refusal = policy.gate(self.submit(), state, 3)
+        refusal = policy.guard(self.submit(), state, 3)
         self.assertTrue(refusal)
         self.assertIn("failing", refusal.lower())
 
@@ -412,34 +246,34 @@ class GreenTreeRuleTests(TDDBase):
         self.apply(policy, state, self.run_tests(), exit_code=1, step=2)
         self.apply(policy, state, self.write("src/thing.py"), step=3)
         self.apply(policy, state, self.run_tests(), exit_code=0, step=4)
-        self.assertEqual(policy.gate(self.submit(), state, 5), "")
+        self.assertEqual(policy.guard(self.submit(), state, 5), "")
 
     def test_a_run_that_never_ran_its_tests_is_not_accused_of_a_red_tree(self):
         policy = self.policy_for("request")
         state = policy.new_state()
         self.apply(policy, state, self.write("tests/own/test_thing.py"), step=1)
-        self.assertEqual(policy.gate(self.submit(), state, 2), "")
+        self.assertEqual(policy.guard(self.submit(), state, 2), "")
 
     def test_the_refusal_is_not_a_trap(self):
         policy = self.policy_for("request")
         state = policy.new_state()
         self.apply(policy, state, self.run_tests(), exit_code=1, step=1)
-        self.assertTrue(policy.gate(self.submit(), state, 2))
-        self.assertEqual(policy.gate(self.submit(), state, 3), "")
+        self.assertTrue(policy.guard(self.submit(), state, 2))
+        self.assertEqual(policy.guard(self.submit(), state, 3), "")
 
     def test_the_red_tree_is_visible_in_the_record(self):
         policy = self.policy_for("request")
         state = policy.new_state()
         self.apply(policy, state, self.run_tests(), exit_code=1, step=1)
         self.assertTrue(state.as_dict()["own_gate_red"])
-        policy.gate(self.submit(), state, 2)
+        policy.guard(self.submit(), state, 2)
         self.assertIn("red tree", " ".join(str(r) for r in state.refusals))
 
     def test_a_task_can_turn_the_rule_off(self):
-        policy = TDDPolicy("request", self.task, self.work, require_green=False)
+        policy = TDDPolicy(self.task, self.work, require_green=False)
         state = policy.new_state()
         self.apply(policy, state, self.run_tests(), exit_code=1, step=1)
-        self.assertEqual(policy.gate(self.submit(), state, 2), "")
+        self.assertEqual(policy.guard(self.submit(), state, 2), "")
 
 
 class SnapshotNoiseTests(TDDBase):
@@ -472,15 +306,6 @@ class SnapshotNoiseTests(TDDBase):
         self.noise()  # the test run imported the package
         policy.observe_tree(state, 2)
         self.assertIsNone(state.first_src_step)
-
-    def test_pycache_churn_is_not_a_bypass(self):
-        policy = self.policy_for("enforce")
-        state = policy.new_state()
-        self.noise("first")
-        policy.observe_tree(state, 1)
-        self.noise("second")
-        policy.observe_tree(state, 2)
-        self.assertEqual(state.bypass_detected, [])
 
     def test_a_real_source_edit_is_still_a_change(self):
         policy = self.policy_for("enforce")
@@ -549,7 +374,6 @@ class VerdictTests(TDDBase):
         payload = policy.new_state().as_dict()
         self.assertEqual(payload["verdict"], "no-write")
         self.assertEqual(payload["write_steps"], [])
-        self.assertEqual(payload["mode"], "enforce")
 
 
 if __name__ == "__main__":

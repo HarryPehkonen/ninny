@@ -16,7 +16,7 @@ from ninny.tdd import TDDState, budget_note
 
 
 def state(writes=(), runs=(), told=()):
-    st = TDDState(mode="request")
+    st = TDDState()
     st.write_steps = [list(w) for w in writes]
     st.test_runs = [list(r) for r in runs]
     st.told = [list(t) for t in told]

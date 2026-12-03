@@ -61,18 +61,18 @@ class ProtectionIsDeclaredNotDefaulted(unittest.TestCase):
     def test_the_gate_refuses_even_under_tdd_request(self):
         # The point of the whole feature: no --test-glob, no enforcement, protection still holds.
         task = self.task(protected_globs=["tools/**"])
-        policy = TDDPolicy("request", task, self.dir, require_green=True)
+        policy = TDDPolicy(task, self.dir, require_green=True)
         state = TDDState("request")
-        refusal = policy.gate(FakeWrite("tools/run_acceptance.sh"), state, 3)
+        refusal = policy.guard(FakeWrite("tools/run_acceptance.sh"), state, 3)
         self.assertTrue(refusal.startswith("Refused:"), f"the write was not refused: {refusal!r}")
         self.assertIn("tools/run_acceptance.sh", refusal, "the refusal must name the path")
         self.assertTrue([r for r in state.refusals if "protected" in r[1]])
 
     def test_an_ordinary_source_write_still_goes_through(self):
         task = self.task(protected_globs=["tools/**"])
-        policy = TDDPolicy("request", task, self.dir, require_green=True)
+        policy = TDDPolicy(task, self.dir, require_green=True)
         state = TDDState("request")
-        self.assertEqual(policy.gate(FakeWrite("src/sim.cpp"), state, 3), "")
+        self.assertEqual(policy.guard(FakeWrite("src/sim.cpp"), state, 3), "")
 
     def test_the_command_line_takes_the_glob(self):
         args = build_parser().parse_args(["run", "--repo", str(self.dir), "--model", "m",

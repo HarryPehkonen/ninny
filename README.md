@@ -1,7 +1,7 @@
 # Ninny
 
-A tiny coding-agent harness that **records how the work was done** -- and can refuse source
-writes to enforce one process rule, when you ask it to.
+A tiny coding-agent harness that **records how the work was done** -- whether a failing test
+came before the code, and the evidence for both.
 
 Ninny answers two questions about a model writing code, and keeps the evidence for both:
 
@@ -44,36 +44,31 @@ $ python3 -m ninny verdict runs/dogfood-stamp/ab-editfile2-1
  "suite_frozen_since_red": true, "verdict": "artifact", "reasons": []}
 ```
 
+Recorded under the old write gate: `bypass_detected` survives in old records, and is empty in
+new ones because there is no gate to bypass. What the record still shows is the mutation itself.
+
 **0** artifact present · **1** handed back, unproven, with `reasons` naming each way · **2**
 nothing was handed back at all. Prose is not part of that contract. The idea in one line: *a
 delegate whose handback is evidence.*
 
-## What is enforced, and what is only recorded
+## What Ninny does with a run
 
-Ninny's default does **not** enforce test-first. It records whether a failing test came
-before the source change, the prompt says so plainly, and the record names what happened.
-That distinction is the design, and it was easy to lose in prose, so it is stated here once
-and repeated wherever the modes are listed.
+Ninny does not enforce test-first. Every run has one shape: it records whether a failing test
+was observed before the first source write, and it keeps the evidence for that claim.
 
-| `--tdd` | source writes before a RED | the suite at handback | default? |
-|---|---|---|---|
-| `request` | allowed | compared, not frozen | **yes** -- task runs, and repo runs without `--test-glob` |
-| `enforce` | refused through `write_file`/`edit_file`; a shell write is classified only when the command text names it, and any other route is recorded as `bypass_detected` afterwards | compared | no |
-| `split` | refused, and the red suite is sealed read-only for every later `bash` action | frozen: the tests that ship must be the tests that were red | no |
-| `reverse` | allowed; tests are required before a submit | compared | no |
-| `off` | allowed, and the model is told nothing | compared | no |
+Two things are refused, and neither is a test order:
 
-The default prompt says what the default gate does. `--tdd request` tells the model that
-writes are **not** refused in this run and that the order is recorded; it is told how to earn
-a red-first record, not that something will stop it. The old default -- the enforced wording
-under a loose gate -- remains reachable as `--tdd request --tdd-prompt enforce`, and is
-documented as an experimental condition whose text claims enforcement the gate does not
-provide.
+- a write into the instrument that measures the run (`protected_globs`);
+- a submit on a tree whose last observed suite run was red -- **once**, because a handback
+  nobody can apply is not a result.
 
-What is true in every mode: a handback on a red suite is refused once; where the run has a
-suite, a handback it has not re-run since the last write is run by the harness and recorded;
-and a declared cheap check runs after every write that lands. Everything else about
-test-first -- the order, the count, the verdict -- is measured, not enforced.
+A write is never refused for being early. `--test-glob` does not turn anything on; it tells the
+record which paths are tests and which are source. Without it nothing can be classified, and the
+verdict says `unmeasured` rather than `no-tests`.
+
+The record is the deliverable: `red-first` / `red-after-code` / `no-red` / `no-tests` /
+`unmeasured`, the step each observation happened, every file mutation including shell writes and
+deletions, and whether the suite handed back is the suite that went red.
 
 ---
 
@@ -192,7 +187,7 @@ throughout (paths shortened; the record holds absolute ones):
 === Submitted ===
 exit=Submitted  steps=9  api_calls=9  cost=$0.0027
 tokens: in=36960 out=3740
-test-first: red-first  (mode=request, red_step=4 (exit 1), first_src_step=5, refusals=0, bypasses=0, suite_frozen=yes (sealed at step 4, read-only))
+test-first: red-first  (red_step=4 (exit 1), first_src_step=5, writes=2, noop_writes=0, refusals=0, bypasses=0, suite_frozen=yes (sealed at step 4, reported only))
   diff:       1 added, 1 changed, 0 deleted (+182 -5)
   log:        ~/.local/state/ninny/logs/20261022-164648-run-redkind-r1.log
 ```
@@ -314,80 +309,22 @@ were found by spending money on a model. The same task's `tests/own/README.md` a
 agent to write `tests/own/*.rs`, which Cargo never compiles — that README now says
 `tests/own/main.rs`, and its example is code that is run.
 
-## Told, and blocked, are two different things
+## The modes that were removed
 
-`enforce` ships two changes at once: the model is **told** that test-first is enforced, and
-source writes are **blocked** until a failing test has been seen. Comparing it against a run
-that neither tells nor blocks cannot say which of the two did the work — and in the first
-eighteen-arm batch the gate never fired once, while the behaviour changed anyway.
+There used to be `--tdd off|request|enforce|split|reverse`, and a second `--tdd-prompt` axis so
+an arm could be "told" without being "blocked". `enforce` refused file-tool writes until a red;
+`split` sealed the red suite read-only; `reverse` required tests before submit; `off` said
+nothing. The default also rendered the enforced wording -- "writes into the source tree are
+refused until then" -- while the gate refused nothing.
 
-So the two axes were separated: `--tdd` decides what the gate blocks, `--tdd-prompt`
-decides what the model reads. Six arms a cell, two tasks, oracle judged by hand:
+The comparison that justified that design was drawn on reds later found not to be observations,
+and it was never re-run. More importantly, the promise could not be kept: the gate covered two
+file tools, and a shell command could write around it. A mode that claims more than it enforces
+is not a feature; it is a credibility cost.
 
-| cell | red-first | steps | $/arm | refusals | bypasses |
-|---|---|---|---|---|---|
-| neither (not told, no gate) | 2/6 | 19.5 | 0.0245 | 0 | 0 |
-| **told only** | **6/6** | **16.7** | **0.0140** | 0 | 0 |
-| **both** (`--tdd enforce`) | **6/6** | 18.2 | 0.0140 | 1 | 0 |
-| blocked only | 4/6 | 19.0 | 0.0189 | 5 | **2** |
-
-**In this table the instruction did the work, and blocking without telling was worse.**
-Blocking alone cost more, produced fewer red-first runs, and is the only cell where a model
-evaded the rule -- but the reds behind every cell were later found inflated, so treat this as
-a reason to re-measure, not a settled result.
-
-*That conclusion was drawn while the exit-code bug described in
-[Known limits](#known-limits) was still in the harness: most of the example task's banked
-reds were not observations of a failing test, and every cell above that includes them is
-inflated. The arms were **not re-run in this repository**, and no later sweep replaced them.
-Treat the table as what produced the **old** default, not as a current result.*
-
-The consequence is **not** the default any more. A run that asks for nothing reads the
-truthful request block: writes are not refused, and the record says whether a failing test
-came first. The told-but-loose condition survives as
-`--tdd request --tdd-prompt enforce` -- that is how the arms in the table were run, and how
-anyone can re-run them. `--tdd enforce` is what adds refusal on top; `off` still means
-silent; `reverse` keeps its own block, because the enforced text describes the opposite
-sequence and telling a reverse run that would be a lie.
-
-The table is kept as the reason the old default existed, not as a current result: the reds
-it rested on were later found not to be observations.
-
-To set the axes apart by hand, when you are measuring rather than working:
-
-```bash
-python3 -m ninny run --task tasks/roman --tdd request --tdd-prompt enforce   # told, not blocked
-python3 -m ninny run --task tasks/roman --tdd enforce --tdd-prompt request   # blocked, not told
-```
-
-Both are recorded (`run.tdd_mode`, `run.tdd_prompt_mode`), so an arm can be identified from
-its own trajectory instead of from a note somebody wrote down.
-
-The last note is chosen rather than fixed. At the end of the budget, if nothing has gone green yet,
-the model is told the SPECIFIC thing: *run the acceptance command, because a patch that does not build
-or whose suite was never run cannot be applied and cannot be believed.* Only when a suite has already
-gone green does it get the generic hand-back warning instead. Whichever applies, the other never follows
-it -- two notes on the same step is one note too many. The kind is recorded in `told`, so a run that was
-told to verify can never read like one that was not.
-
-### What the harness pays for, because the model won't
-
-The model pays a step and its tokens to learn what a compiler says, so it doesn't ask. The harness pays
-seconds and none: after every write that lands, it runs the task's declared cheap check (`[runner]
-build`, or a repository run's `--check-cmd`) and puts one line in the delegate's own observation --
-`check after your write: exit 0 (0.0s)` -- and the same numbers in the record's `checks`. Nothing is
-blocked, no step is spent, and it is never a red: it is what the tree was doing, one line at a time,
-which is the thing a run about to die at its step limit never learns.
-
-Declare as that check the fastest command that can FAIL for the reason the run is graded on -- not the
-delegate's own unit tests, unless those are what the run is graded on. A repository run declared its check
-as its unit tests (0.3 s) while the acceptance command was a different command (1.1 s): the check went red
-for eight writes for a reason the delegate had invented, then green while the artifact regressed. The
-preflight times both and says when they differ.
-
-Measured as an A/B, same task, same budget: **3 writes produced 3 checks with the wiring, and 0 without.**
-On a trivial `make` the check costs 0.0 s; the datum that justifies it is from a 126-translation-unit
-repository, where an incremental build is 4 s against 120 s for the acceptance command.
+They are gone. What remains is the part that worked: one prompt, one behaviour, the exit-code
+contract, the order record, the mutation account, the suite comparison at handback, and the
+verdict. The old `mode` fields survive in old records; new records do not carry them.
 
 ### What the model is told about its own budget
 
@@ -406,7 +343,7 @@ Two notes, each said **once**, appended as a user message before the step's mode
 Both are recorded in `told` in the result, so an arm that was told and an arm that was not can never read
 alike.
 
-Measured (2026-10-27 — one brief, two arms per condition, same model, same 40-step budget, `--tdd enforce`):
+Measured (2026-10-27 — one brief, two arms per condition, same model, same 40-step budget, under the old `enforce` mode):
 
     baseline  40/40 steps  0 writes  no-write    diff     13 bytes
     told      40/40 steps  4 writes  red-first   diff 11,644 bytes / 3 files
@@ -418,36 +355,38 @@ produce a handback — all four arms hit the step limit. The honest claim is tha
 that they finish the work; a budget sized to the brief is the other half, and the preflight prints what a
 caller needs in order to size it.
 
-## Test-first, as a state machine
+## How the record is made
 
-```bash
---tdd request    # never refuse; record what happened  (the loose gate, the default)
---tdd enforce    # also refuse source writes until a test has been seen to fail
---tdd split      # two rounds: tests first, then code, and the red suite is sealed read-only
---tdd reverse    # allow the code first; require tests before submitting
---tdd off
+There is one run shape, and no flag changes what the harness refuses. `run_tests` is a
+**first-class action**, which is what makes a RED observation a harness event rather than a
+guess at the model's shell history. The exit code is the contract, because the harness never
+parses compiler output:
+
+```
+0  the tests ran and passed
+1  the tests ran and failed          -> a RED observation
+2  the suite could not run at all    -> nothing was observed, so not a RED
 ```
 
-`request` is the default on both doors. It refuses nothing: the record says whether a failing
-test was seen first, and the prompt asks for one. `enforce` adds the refusal for the two file
-tools; `split` adds a real seal; `reverse` asks for the opposite order. Of the five, only
-`enforce` and `split` can stop a write, and neither can stop a shell command that writes in a
-form the classifier does not recognise -- that is recorded, not prevented.
+Exit 2 is the load-bearing one. A build error, an import error, a suite with nothing to collect
+-- all end non-zero, none observed anything, and all of them used to be banked as a RED. Such a
+run still appears in the record with its code; it is simply not an observation. On a compiled
+task the shortest path to a legitimate red is therefore the stub that the C++ runner recommends
+in its own failure message. The shipped tasks implement this contract; `ninny/env.py` states it
+once, and the recorder reads the same constants.
 
-`enforce` orders the writes. `split` is the one that makes a claim about the **artifact** -- and the
-read-only bind is `split`'s alone, because the bind is what enforces that claim. Every other mode
-compares the suite at handback and reports `suite_frozen_since_red` without freezing anything. In
-`split`, the moment a red is banked, the files that failed are frozen (`--ro-bind` per bash action,
-so a shell heredoc cannot route around it), and the record says whether the tests handed back are
-the tests that were red. Adding *new* test files after the red is still allowed, and counted
-separately.
+What counts as a write is read from the **tree**, not the action log. `write_steps` lists every
+file change and when it happened, including one made through a shell heredoc or a script, and
+including a deletion; `noop_writes` lists file-tool writes that reported success and changed no
+bytes. A no-op write does not set `first_src_step`, and a run whose every change came through
+`bash` is not reported as `no-write` -- it used to be both at once, which is how a record could
+say `no-write` beside a `first_src_step` it had set itself.
 
 ### The phases, named
 
-An `enforce` or `reverse` run moves through three phases, and the model is told which one it
-is in -- in the prompt, in a refusal, and in the observation that comes back after an action.
-The note goes on the observation because a note in the harness's own log is a note the model
-never reads:
+Every run moves through three phases, and the model is told which one it is in -- in the prompt
+and in the observation that comes back after an action. The note goes on the observation because
+a note in the harness's own log is a note the model never reads:
 
 ```
 1  RED-FIRST   write a test that RUNS and fails
@@ -457,10 +396,10 @@ never reads:
 
 The plan line prints the sequence before the first model call, and each step line carries the
 phase the step started in. The names live in one place -- `PHASE_ORDER`, `PHASE_LABELS`,
-`PHASE_JOBS` in `ninny/tdd.py` -- and the prompt, the refusal text and the observations are
-readers of it. Two moments earn an interruption: the phase moving, and a suite that reported
-nothing at all. The second one is the one that matters on a compiled task, where a build error
-is the commonest way to think you have gone red when nothing ran.
+`PHASE_JOBS` in `ninny/tdd.py` -- and the prompt and observations are readers of it. Two moments
+earn an interruption: the phase moving, and a suite that reported nothing at all. The second one
+matters on a compiled task, where a build error is the commonest way to think you have gone red
+when nothing ran.
 
 Every run ends with a verdict:
 
@@ -471,48 +410,12 @@ Every run ends with a verdict:
   a repository run that wrote its test file but never declared globs is this, not `no-tests`.
 - **`no-tests`** — never wrote a test at all.
 
-`run_tests` is a **first-class action**, which is what makes a RED observation a harness
-event rather than a guess at the model's shell history.
-
-What counts as a write is read from the **tree**, not the action log. `write_steps` lists every
-file change and when it happened, including one made through a shell heredoc or a script, and
-including a deletion; `noop_writes` lists file-tool writes that reported success and changed no
-bytes. A no-op write does not set `first_src_step`, and a run whose every change came through
-`bash` is not reported as `no-write` -- it used to be both at once, which is how a record could
-say `no-write` beside a `first_src_step` it had set itself.
-
-That event is a **contract on the exit code**, because the harness will not read compiler
-output to decide whether a test really failed:
-
-```
-0  the tests ran and passed
-1  the tests ran and failed          -> a RED observation
-2  the suite could not run at all    -> nothing was observed, so not a RED
-```
-
-Exit 2 is the load-bearing one. A build error, an import error, a suite with nothing to
-collect -- all of them end non-zero, none of them observed anything, and all of them used to
-be banked as a RED. Such a run still appears in the record, with its code; it is simply not
-an observation, and `enforce` will not unlock the source on one either. On a compiled task
-the shortest path to a legitimate red is therefore the stub that the C++ runner recommends
-in its own failure message. The shipped tasks implement this contract; `ninny/env.py` states
-it once, and `ninny/tdd.py` reads the same constants.
-
-`reverse` is the control that makes a comparison about **order** rather than about how many
-tests happened to get written.
-
-Enforcement is not trusted on its own. After every action the source tree is hashed, and
-any change while the run is still in the test phase is recorded as a bypass — so a model
-that finds a route around the gate shows up in the trajectory instead of quietly winning.
-The tree is the arbiter, not the action log: it caught both live bypasses in the dataset
-after the gate had missed them.
-
 ## A red tree is refused once at handback
 
 Test-first asks whether a test was seen to fail before the code was written. This asks a
 different question: is the thing green? If the last `run_tests` the arm ran exited
-non-zero, the first submit is refused with the reason, in **every** mode. It is not a
-test-first rule, so it is not conditional on the test-first mode. The rule cannot be switched
+non-zero, the first submit is refused with the reason. It is not a test-first rule, so it is
+not conditional on any process setting. The rule cannot be switched
 off, but the second submit is allowed: a refusal loop the model cannot escape measures nothing,
 and the record still shows the red run that preceded the handback.
 
@@ -705,13 +608,14 @@ What this costs you, honestly:
 
 - **No frozen hash.** A file under `tree/` can be hashed; an inline command cannot. The
   substitute is `protected_globs`, which *refuses* the write instead of detecting it
-  afterwards — prevention for edits made through Ninny's own action, while an edit smuggled
-  through a shell heredoc is caught later by the tree diff and recorded as `bypass_detected`.
+  afterwards -- prevention for edits made through Ninny's own action, while an edit smuggled
+  through a shell heredoc is read from the tree and recorded in `write_steps` like any other
+  mutation.
 - **The count is only as good as your harness.** If the project's suite cannot say how many
   tests it has, the one signal that catches a shrinking suite is gone.
-- **Test-first ordering is the weakest metric here** and is recorded, not gated by default.
-  It is gated only if you declare `--test-glob`, which flips the default to `enforce`. Expect
-  `red-after-code` in compiled projects where the first real test run lands after a stub.
+- **Test-first ordering is the weakest metric here** and is recorded, never gated. `--test-glob`
+  only classifies which paths are tests and source; it refuses nothing. Expect `red-after-code`
+  in compiled projects where the first real test run lands after a stub.
 - Runs and logs stay outside the repo (`runs/`, `~/.local/state/ninny/logs`), so adopting
   Ninny adds nothing to your checkout — not even a `.gitignore` line, unless you keep the
   fixtures in the same repository.
@@ -855,10 +759,6 @@ Written down because a harness that hides its own seams is lying to you.
   `[[5,2],[7,1],[9,1],[11,0],[15,0]]` -- reads as textbook test-first, and no one-word verdict
   could carry it. **A verdict is a summary for Python-shaped tasks; the record is the evidence
   everywhere.**
-- **The write gate classifies intent from a shell command**, so a source write through an
-  intermediary can slip past it (a heredoc, or a script written into the tree and then run).
-  Both live instances were caught by hashing the tree afterwards — which is why the tree,
-  not the action log, is the arbiter.
 - **Teeth are measured but not built in.** Sabotaging 20 stored solutions of the example
   task took 19 seconds and every one of them caught at least five of the six seeded defects —
   so on that task an automatic check would print "all clear" every time. It is deferred until
@@ -906,8 +806,8 @@ Two things worth knowing before you trust a green:
 
 The suites that matter most are `tests/test_tdd.py`, which includes the ways the state machine
 could be fooled (a passing test is not a RED observation, a test file alone does not unlock
-the source, the instrument cannot be edited, a source change that sneaks past the gate is
-still detected) — and `tests/test_logs.py`, which pins the properties a log has to have to be
+the source, the instrument cannot be edited, and a source change the action log never saw is
+still recorded) — and `tests/test_logs.py`, which pins the properties a log has to have to be
 worth reading.
 
 ## Why it works this way
@@ -927,9 +827,10 @@ records rather than trusts:
 > 1. Loops. 2. Functionality I hadn't asked for (even if it was a reasonable next step).
 > 3. Any indication that the genie was cheating, for example by disabling or deleting tests.
 
-Ninny's bypass detector and red-tree rule exist because that third one happened here, live:
-one arm manufactured a throwaway failing test to satisfy the letter of the rule, and two
-wrote around a write-gate that was watching the wrong thing.
+Ninny's mutation record and red-tree rule exist because that third one happened here, live:
+one arm manufactured a throwaway failing test to satisfy the letter of the rule, and a write
+gate that watched command text missed what a script did -- which is why the record is read from
+the tree.
 
 **On what a good test is.** Beck's *Test Desiderata* names the property the teeth probe
 measures, in his words:

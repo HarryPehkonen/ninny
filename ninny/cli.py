@@ -36,42 +36,11 @@ from ninny.env import Environment
 from ninny.model import PROVIDERS, ModelClient, ModelError
 from ninny.pricing import Pricing
 from ninny.sandbox import SandboxError, build_sandbox, child_env, find_bwrap
-from ninny.tdd import MODES, TDDPolicy, phases_line, run_one
+from ninny.tdd import TDDPolicy, phases_line, run_one
 
 
 # ------------------------------------------------------------------------ run
-def resolve_prompt_mode(tdd: str, prompt: str) -> str:
-    """Which `## Testing` block the model reads.
-
-    The gate and the words are separate axes -- but the default must not lie about the gate.
-    `request` measures the order and refuses nothing, so its block says exactly that: writes
-    are not refused, and here is how the record is earned. `enforce` says ENFORCED because it
-    is. `reverse` keeps its own block because the enforced text describes the opposite
-    sequence (test, fail, then implement), and a reverse run told that would be a lie.
-
-    `--tdd-prompt enforce` under a `request` gate is still reachable, and it is the one place
-    the harness deliberately says ENFORCED while refusing nothing. It exists to reproduce the
-    old "told, not blocked" arms, whose red-first counts were later found inflated and were
-    never re-run; it is an experimental condition, never the default.
-    """
-    if prompt:
-        return prompt
-    return tdd
-
-
 DEFAULT_TASK_DIR = ".ninny"
-
-
-def default_tdd_for(repo: bool, test_globs: list[str] | None) -> str:
-    """The mode a run gets when `--tdd` was not passed.
-
-    A benchmark task keeps `request`, which is what every measured arm ran under unless it said
-    otherwise. A repository gets `enforce` only once the caller has declared which paths are the
-    tests: the gate refuses a write into the source tree until a red has been seen, and on a
-    repository whose suite is green, every way to make a red is itself a write. That is a
-    deadlock, and a rule that can never be satisfied is indistinguishable from a broken harness.
-    """
-    return "enforce" if (repo and test_globs) else "request"
 
 
 def repo_prompt(args: argparse.Namespace) -> str:
@@ -253,13 +222,6 @@ def preflight_lines(task, workdir: Path, prompt_text: str,
                          "visible to it -- a brief naming one of them has no entry point, and a run "
                          "without an entry point spends its budget reading and hunting git history")
 
-    if args.tdd == "enforce" and not args.test_glob:
-        return lines, (
-            "REFUSING: --tdd enforce without --test-glob cannot be satisfied. enforce refuses a source "
-            "write until a test has been seen failing, and with no test glob the only thing that can make "
-            "a red is a write it will refuse. Pass --test-glob (e.g. --test-glob 'tests/*'), or use "
-            "--tdd request."
-        )
     return lines, ""
 
 
@@ -292,7 +254,6 @@ def _task_path(raw: str | None) -> Path:
 def cmd_run(args: argparse.Namespace) -> int:
     if args.repo and args.task:
         raise ConfigError("--repo and --task are different doors: pass one of them")
-    args.tdd = args.tdd or default_tdd_for(bool(args.repo), args.test_glob)
     task = (
         repo_task(Path(args.repo), repo_prompt(args), args.test_cmd or "",
                   protected_globs=list(getattr(args, "protected_glob", []) or []),
@@ -308,7 +269,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     steps = args.steps or task.step_limit
 
     out_root = (Path(args.out).expanduser() if args.out else Path("runs")).resolve() / task.name
-    name = args.name or _default_name(args.model, args.tdd)
+    name = args.name or _default_name(args.model)
     run_dir = archive_if_exists(out_root / name, False)
     workdir = run_dir / "tree"
     base_sha = ""
@@ -366,7 +327,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if refusal:
             print(f"preflight: {refusal}")
             return 2
-    policy = TDDPolicy(args.tdd, task, workdir, require_green=True)
+    policy = TDDPolicy(task, workdir, require_green=True)
     client = ModelClient(
         model=args.model,
         base_url=base_url,
@@ -377,7 +338,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"  task     {task.name}  ({task.root})")
     print(f"  model    {args.model}  via {base_url}  wire={wire}")
     print(f"  pricing  {pricing.describe(args.model)}")
-    print(f"  tdd      {args.tdd}   steps<={steps}   workdir={workdir}")
+    print(f"  record   order + exit codes   steps<={steps}   workdir={workdir}")
     print(f"  phases   {phases_line()}   (a test that never ran is not a red)")
     print(f"  run      {run_dir}")
     print()
@@ -393,7 +354,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         step_limit=steps,
         wall_time_limit=0,
         sandbox_note=sandbox.plan(workdir)[1],
-        prompt_mode=resolve_prompt_mode(args.tdd, args.tdd_prompt),
         log=(lambda _line: None) if args.quiet else print,
     )
     result = agent.run()
@@ -883,9 +843,9 @@ def resolve_endpoint(args) -> tuple[str, str, str]:
     return preset["base_url"].rstrip("/"), key, wire
 
 
-def _default_name(model: str, tdd: str) -> str:
+def _default_name(model: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-").split("-")[-1] or "run"
-    return f"{slug}-{tdd}"
+    return slug
 
 
 def archive_if_exists(run_dir: Path, force: bool) -> Path:
@@ -965,39 +925,27 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--task", help="task directory (contains task.toml); default ./.ninny")
     run.add_argument("--repo", help="work on a git repository directly: a worktree at HEAD, no "
                                     "fixture, no oracle. Needs --prompt (or --prompt-file) and "
-                                    "--test-cmd; see --test-glob for the red-first gate")
+                                    "--test-cmd; see --test-glob for test/source labels")
     run.add_argument("--prompt", help="what to do, for --repo: the task text")
     run.add_argument("--prompt-file", help="what to do, for --repo: a file to read it from")
     run.add_argument("--test-cmd", help="how the change is exercised, for --repo. Required, and "
                                        "never guessed: repos differ, and a wrong guess is worse")
     run.add_argument("--test-glob", action="append",
-                     help="a path pattern that is a test file, for --repo (repeatable). Declaring "
-                          "one turns on the red-first gate; without it the run records the order "
-                          "and enforces the handback instead")
+                     help="a path pattern that is a test file, for --repo (repeatable). It only "
+                          "classifies writes for the record; nothing is refused without it, but "
+                          "no write can be labelled a test or a source write")
     run.add_argument("--protected-glob", action="append", default=[],
                      help="a path pattern the file tools may NOT write, for --repo (repeatable). "
                           "Declared, never defaulted: name the acceptance command's own files "
-                          "(e.g. --protected-glob 'tools/**') so a run cannot edit what grades it. "
-                          "Holds in every --tdd mode")
+                          "(e.g. --protected-glob 'tools/**') so a run cannot edit what grades it")
     run.add_argument("--model", required=True, help="model id as the endpoint spells it")
     run.add_argument("--provider", help=f"one of {', '.join(sorted(PROVIDERS))}")
     run.add_argument("--wire", choices=["chat", "completions"], default="chat",
                      help="protocol shape, for an endpoint that is not OpenAI-shaped")
     run.add_argument("--base-url", help="any OpenAI-compatible endpoint; overrides --provider")
-    run.add_argument("--tdd", choices=list(MODES), default=None,
-                     help="what the gate does. request: measure the order, refuse nothing "
-                          "(the default on both doors) | enforce: also refuse src writes through "
-                          "the file tools until a RED is seen (default for --repo once "
-                          "--test-glob is given) | split: two rounds, red suite sealed read-only "
-                          "| reverse: code first, tests required before submit | off")
     run.add_argument("--sandbox", choices=["none", "bwrap"], default="none")
     run.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")
     run.add_argument("--steps", type=int, help="step limit (default: the task's)")
-    run.add_argument("--tdd-prompt", choices=MODES, default="",
-                     help="which Testing block the model READS. Default: the same block as "
-                          "--tdd, so a request run is told the truth -- it is not enforced. "
-                          "Passing 'enforce' under --tdd request reproduces the old 'told, not "
-                          "blocked' arm, which claims enforcement the gate does not provide")
     run.add_argument("--timeout", type=int, help="per bash action, seconds")
     run.add_argument("--check-cmd", help="a cheap check --repo runs at the step limit, e.g. a build; "
                                          "a task declares its own as [runner] build")
@@ -1005,7 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="seconds for --repo's own suite (default 600); a task declares its own in "
                           "task.toml")
     run.add_argument("--out", help="output root (default: ./runs)")
-    run.add_argument("--name", help="arm name (default: <model>-<tdd mode>)")
+    run.add_argument("--name", help="arm name (default: the model slug)")
     run.add_argument("--quiet", action="store_true")
     run.set_defaults(func=cmd_run)
 

@@ -2,18 +2,13 @@
 
 A benchmark task is a fixture with an oracle. A repository is neither, and four fields carry the
 difference: no oracle directory, no test globs until they are declared, every path is the work,
-and the red does not have to come from a test file the model wrote. The gate, the exit-code
-contract, the record and `ninny verdict` are the same code the benchmarks run on.
+and the red does not have to come from a test file the model wrote. The exit-code contract, the
+record and `ninny verdict` are the same code the benchmarks run on.
 
-Two traps live here, both of the shape this repository has a lesson about -- a rule that can
-never be satisfied is indistinguishable from a broken harness:
-
-- With `src_globs = ["**"]`, a write is refused until a red is seen. On a repository whose suite
-  is GREEN, that is a deadlock: every way to make a red is itself a write. Hence `request` as the
-  default for a repository, and `enforce` once `--test-glob` says which paths are the tests.
-- With `require_test_file = True`, `first_test_step` can only be set by a write under a test
-  glob. With none declared, `red_ok` would be false forever and every record would say
-  `no-tests`. Hence `require_test_file = False` here, `True` for a benchmark.
+One trap lives here, and it is why `require_test_file` is a field: with `True`, `first_test_step`
+can only be set by a write under a test glob. With none declared, `red_ok` would be false forever
+and every record would say `no-tests`. Hence `require_test_file = False` here, `True` for a
+benchmark.
 """
 
 import subprocess
@@ -23,7 +18,7 @@ from dataclasses import fields, replace
 from pathlib import Path
 
 from ninny.actions import Action
-from ninny.cli import (build_parser, cmd_run, default_tdd_for, stage_worktree,
+from ninny.cli import (build_parser, cmd_run, stage_worktree,
                        write_worktree_diff)
 from ninny.config import ConfigError, Task, repo_task
 from ninny.tdd import TDDPolicy
@@ -53,7 +48,7 @@ def a_repo(directory: Path) -> Path:
 
 def write(policy: TDDPolicy, state, path: str, suspect: str = "") -> bool:
     """Whether the gate lets this write through: '' means allowed."""
-    return policy.gate(Action(name="write_file", args={"path": path, "content": "x"}),
+    return policy.guard(Action(name="write_file", args={"path": path, "content": "x"}),
                        state, 1, suspect) == ""
 
 
@@ -106,7 +101,7 @@ class TheRepoConstructor(unittest.TestCase):
 
 class WhatCountsAsARed(unittest.TestCase):
     def policy(self, repo: Path, **kwargs) -> TDDPolicy:
-        return TDDPolicy(kwargs.pop("mode", "enforce"), repo_task(repo, "s", "t", **kwargs), repo)
+        return TDDPolicy(repo_task(repo, "s", "t", **kwargs), repo)
 
     def test_a_failing_run_is_enough_in_a_repository(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,7 +115,7 @@ class WhatCountsAsARed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = a_repo(Path(tmp) / "myapp")
             task = replace(repo_task(repo, "s", "t"), require_test_file=True)
-            state = TDDPolicy("enforce", task, repo).new_state()
+            state = TDDPolicy(task, repo).new_state()
             state.red_step, state.red_exit = 7, 1
             self.assertFalse(state.red_ok)         # no test file of the model's own
             state.first_test_step = 6
@@ -130,38 +125,6 @@ class WhatCountsAsARed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = a_repo(Path(tmp) / "myapp")
             self.assertIs(self.policy(repo).new_state().as_dict()["require_test_file"], False)
-
-
-class TheGateOnARealRepository(unittest.TestCase):
-    def test_a_declared_test_path_is_writable_before_the_red(self):
-        """`src_globs` is ["**"], so the only thing keeping a repository's own tests editable
-        before the red is that a test path is never counted as a source path."""
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = a_repo(Path(tmp) / "myapp")
-            policy = self.policy(repo, test_globs=["tests/**"])
-            state = policy.new_state()
-            self.assertTrue(write(policy, state, "tests/test_app.py"))
-            self.assertTrue(write(policy, state, "tests/test_new.py"))
-            self.assertFalse(write(policy, state, "app.py"))
-
-    def test_the_red_opens_the_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = a_repo(Path(tmp) / "myapp")
-            policy = self.policy(repo, test_globs=["tests/**"])
-            state = policy.new_state()
-            state.red_step, state.red_exit = 1, 1
-            self.assertTrue(write(policy, state, "app.py"))
-
-    def test_a_write_outside_the_worktree_is_refused_even_after_a_red(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = a_repo(Path(tmp) / "myapp")
-            policy = self.policy(repo, test_globs=["tests/**"])
-            state = policy.new_state()
-            state.red_step, state.red_exit = 1, 1
-            self.assertFalse(write(policy, state, "../outside.py"))
-
-    def policy(self, repo: Path, **kwargs) -> TDDPolicy:
-        return TDDPolicy("enforce", repo_task(repo, "s", "t", **kwargs), repo)
 
 
 class TheRepoDoorOnTheCommandLine(unittest.TestCase):
@@ -177,19 +140,6 @@ class TheRepoDoorOnTheCommandLine(unittest.TestCase):
         self.assertEqual(args.prompt, "do a thing")
         self.assertEqual(args.test_cmd, "ctest")
         self.assertEqual(args.test_glob, ["tests/**", "**/*_test.py"])
-        self.assertIsNone(args.tdd)  # nothing was said, so the mode is a decision, not a default
-
-    def test_a_task_still_defaults_to_request(self):
-        self.assertEqual(default_tdd_for(False, None), "request")
-
-    def test_a_repository_without_declared_tests_defaults_to_request(self):
-        """Not a fallback: `enforce` here refuses every write until a red is seen, and on a
-        green suite the only way to make a red is a write. A deadlock, not strictness."""
-        self.assertEqual(default_tdd_for(True, None), "request")
-        self.assertEqual(default_tdd_for(True, []), "request")
-
-    def test_a_repository_with_declared_tests_defaults_to_enforce(self):
-        self.assertEqual(default_tdd_for(True, ["tests/**"]), "enforce")
 
     def test_the_two_doors_are_refused_together(self):
         with tempfile.TemporaryDirectory() as tmp:

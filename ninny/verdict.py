@@ -90,7 +90,7 @@ def verdict_of(result: dict) -> tuple[int, dict]:
         reasons.append(f"no red before the first source write (order: {tdd.get('verdict')})")
     # The seal's claim belongs to the runs that make it. A benchmark required a test file of its
     # own, so the suite handed back has to be the suite that went red; a repository's suite is
-    # the model's to extend -- which is exactly why the read-only bind is split-only -- so it
+    # the model's to extend -- so it
     # reports `suite_frozen_since_red` without being held to it. Defaulting to True reads every
     # record written before the field existed the way it was read then.
     if tdd.get("require_test_file", True) and tdd.get("suite_frozen_since_red") is not True:

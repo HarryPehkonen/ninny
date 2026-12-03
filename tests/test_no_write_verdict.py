@@ -18,7 +18,7 @@ from ninny.tdd import TDDState
 
 class TheFirstWordSaysWhetherAnythingHappened(unittest.TestCase):
     def test_a_run_that_wrote_nothing_is_reported_no_write(self):
-        state = TDDState(mode="enforce")
+        state = TDDState()
         self.assertTrue(state.wrote_nothing)
         self.assertEqual(state.verdict(), "no-write")
         self.assertNotEqual(state.verdict(), "no-tests")
@@ -27,7 +27,7 @@ class TheFirstWordSaysWhetherAnythingHappened(unittest.TestCase):
         """The boundary. One write reached the tree, so the gate's phase was entered and
         `no-tests` -- nothing written that the globs call a test -- is the honest word. The
         two states only stopped sharing a word with this change."""
-        state = TDDState(mode="enforce")
+        state = TDDState()
         state.write_steps.append([3, "tests/own/test_x.py"])
         state.test_files.append("tests/own/test_x.py")
         state.first_test_step = 3

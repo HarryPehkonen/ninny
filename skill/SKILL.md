@@ -20,9 +20,8 @@ metadata:
 - Sandboxing a coding agent on Linux without root.
 
 Ninny is Harri's fork of mini-swe-agent 2.4.6 (MIT), stdlib-only. It exists to *record*
-test-first mechanically -- did a test fail before the source changed -- and it can enforce that
-order at the two file tools when asked. **The default run does not enforce it**: `--tdd request`
-asks in prose and records the answer. Repo is public: `HarryPehkonen/ninny`.
+test-first mechanically -- did a test fail before the source changed -- and it never refuses a
+write to order the work. There is one run shape. Repo is public: `HarryPehkonen/ninny`.
 
 Support files, load on demand: `references/task-layout.md` (authoring a task, editing
 `task.toml`, or asking why a write was refused), `references/traps-found-the-hard-way.md`
@@ -49,7 +48,7 @@ python3 -m ninny verify-task --task tasks/roman   # prove the task grades correc
 python3 -m ninny doctor                     # what this machine can do
 python3 -m ninny run --task tasks/roman --model deepseek/deepseek-v4.1-flash \
     --sandbox bwrap --bwrap-path "$BWRAP" --steps 40 --name arm1
-    # recorded by default; add --tdd enforce to also gate writes.
+    # one behaviour: writes are recorded, never refused to order the work.
     # A SCORED run uses bwrap: --sandbox none leaves the oracle readable and the number
     # unattributable (Sandbox.hides -> None when there is no sandbox to ask).
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree
@@ -85,23 +84,17 @@ directory that cannot be written is a warning, never a dead run. There is no way
 off -- a record you can silence is not a record, and the runs that went wrong are the ones
 you most need to read.
 
-Modes: `--tdd` chooses what the GATE does — `enforce` (refuses source writes through the
-file tools until a RED test is seen), `split` (two rounds, and the red suite is sealed
-read-only), `request` (record only, the default on both doors), `reverse` (code first, tests
-required before submit), `off`. `--tdd-prompt` chooses which Testing block the model READS,
-and the two are separate axes, both recorded (`run.tdd_mode`, `run.tdd_prompt_mode`).
+There are no modes. A run records whether a failing test was observed before the first source
+write, every `run_tests` exit code, every file mutation (shell writes and deletions included),
+and whether the suite handed back is the suite that went red. Two refusals remain and neither is
+test-first: a write into the instrument (`protected_globs`), and a submit on a red tree, once.
 
-**The default is truthful, and one explicit option is not.** A `request` run renders the
-request block, which says writes are **not** refused in that run and that the order is
-recorded. `--tdd request --tdd-prompt enforce` still renders the old enforced text against a
-loose gate; it exists only to reproduce that arm, and it is the one place the prompt claims a
-refusal that does not exist. Keep "what the model was told" (`tdd_prompt_mode`) separate from
-"what was enforced" (`tdd_mode`) in any write-up. Only `enforce` and `split` can stop a write,
-and only for the file tools; a shell write is recorded after the fact, not stopped. Verdicts:
-`red-first`, `red-after-code`, `no-red`, `no-tests`, `unmeasured`.
+`--test-glob` only classifies which paths are tests and source. Without it nothing can be
+labelled and the verdict says `unmeasured`. Verdicts: `red-first`, `red-after-code`, `no-red`,
+`no-tests`, `unmeasured`.
 
-**The phases are named, and the model is told which one it is in.** An `enforce`/`reverse`
-run moves through `RED-FIRST -> GREEN -> HAND BACK` (`PHASE_ORDER`/`PHASE_LABELS`/`PHASE_JOBS`
+**The phases are named, and the model is told which one it is in.** Every run moves through
+`RED-FIRST -> GREEN -> HAND BACK` (`PHASE_ORDER`/`PHASE_LABELS`/`PHASE_JOBS`
 in `ninny/tdd.py`; the internal state names stay `test`/`impl`/`done`, so no record shape
 moved, and the plan line prints the sequence before the first model call). The vocabulary has
 three readers and one definition: the prompt, the refusal text, and the observation that comes
@@ -129,47 +122,24 @@ contract** (stated once in `ninny/env.py`, read by `ninny/tdd.py`):
 Ninny never parses compiler output. A build error, an import error and an empty suite are
 all non-zero and none of them observed anything, so a task whose runner cannot tell them
 apart cannot produce a trustworthy red — the task declares it in the only channel a shell
-command has. `enforce` will not unlock the source on a 2 either, and exit 2 shows up in the
-run summary as the code next to `red_step`.
+command has. A 2 never banks a red, and it shows up in the run summary as the code next to
+`red_step`.
 
-**The harness never runs the gate.** `ninny check` is run by hand, per submission;
+**The harness never grades its own subject.** `ninny check` is run by hand, per submission;
 that rule comes from the C++ eval rig and it is deliberate — a harness that grades
 its own subject is not evidence.
 
-## What to enforce, and what to only record (measured)
+## What the record measures
 
-Six arms a cell, two tasks, one model, oracle hand-judged:
-
-```
-cell                          red-first  steps  $/arm   refusals  bypasses
-told only  (nudge)               6/6      16.7  0.0140      0         0
-told + gated  (`--tdd enforce`)  6/6      18.2  0.0140      1         0
-gated only  (silent)             4/6      19.0  0.0189      5         2
-neither  (the old default)       2/6      19.5  0.0245      0         0
-```
-
-These six-arm numbers were drawn before the exit-code fix and were never re-run; the red-first
-column is inflated. Use them as history, not as a current rate.
-
-- **Tell the model about the process; enforce properties of the ARTIFACT at handback.**
-  On the order of writes, telling alone matched the fully gated cell at the same cost and
-  two fewer steps — the gate never fired in either. Gating without telling was worse on
-  every axis and is the only cell with bypasses against it.
-- **Submit-time refusals are the ones that work.** Across every stored run they produced
-  compliance on the retry, without exception: a submission is judged on the artifact,
-  while a write gate has to infer intent from a shell command.
-- **Record the order; never gate on it.** A real arm satisfied the letter of the RED rule
-  with a throwaway failing test, deleted it and submitted — the verdict still said
-  `red-after-code`. That is exactly why the order is the metric and existence is not.
-- **Know when the writing is over.** Ninny's leverage is in the task and its oracle, not
-  in more rules on the model: on both shipped tasks acceptance is 18/18 across every cell,
-  so the process record is the only thing that varies.
-- **Grade the instrument the agent USES, not only the one that grades the agent.** The oracle
-  controls say nothing about the `test_cmd` the model actually calls. Two published tasks were
-  broken exactly there -- one refused the edit it required, one reported a genuine red as
-  exit 2 -- and both passed every static control for weeks until models were run against them.
-  `probe_cmd` closes it; the failing case that justifies a fix has to come from an arm or a
-  control, never from a design conversation.
+- **The order of the writes.** `red-first` means a test ran and failed before the first source
+  write. It does not mean the test had teeth; that is a separate measurement.
+- **The artifact at handback.** `suite_frozen_since_red` compares the suite you ship against
+  the suite that went red. It is telemetry, never a seal: an edit is reported, not refused.
+- **What was written.** `write_steps` is read from the tree, so a shell heredoc and a deletion
+  count; `noop_writes` names writes that changed nothing.
+- **The runner the task actually uses.** `probe_cmd` makes `verify-task` plant a failing test
+  and require the task's own `test_cmd` to answer exit 1. Two published tasks were broken
+  exactly there and passed every static control for weeks.
 
 ## Task layout (the rules are enforced, not advisory)
 
@@ -178,7 +148,7 @@ Moved to `references/task-layout.md` -- read it when you are adding a task, edit
 
 ## Working on a real repository (`ninny run --repo`)
 
-The second door: same loop, same gate, same exit-code contract, same record, same `ninny verdict`,
+The second door: same loop, same recorder, same exit-code contract, same record, same `ninny verdict`,
 pointed at a working copy instead of a fixture.
 
 ```bash
@@ -192,11 +162,10 @@ ninny verdict runs/myrepo/myrepo-1      # 0 artifact | 1 unproven, with reasons 
 - `--test-cmd` is required and never guessed; `--prompt` or `--prompt-file` is required (there is
   no SPEC.md to stand in for it). `--repo` and `--task` are different doors and are refused
   together.
-- `--test-glob` (repeatable) is what turns ON the red-first gate. Without it the run is `request`:
-  the handback rule (green after the last source write, enforced by the harness itself if the model
-  skipped it) still holds, and the order is recorded. With it, the gate refuses source writes until
-  a red is seen -- and on a repository whose suite is GREEN that is a deadlock, because every way to
-  make a red is itself a write. That is why it is not the default.
+- `--test-glob` (repeatable) declares which paths are tests. It only classifies writes for the
+  record: without it no write can be labelled test or source, and the verdict says `unmeasured`.
+  The handback rule (green after the last source write, the harness runs it if the model skipped
+  it) holds either way.
 - Staging is a `git worktree` at HEAD, so the repository is untouched and the run is isolated. **The
   main repo is bound into the sandbox read-only** -- measured: a worktree's `.git` is a FILE
   pointing at it, so without the bind git inside bwrap reports "not a git repository"; with it
@@ -323,9 +292,8 @@ sites). A grep of the source is not a measurement of anything.
   the runner must catch the count itself (`[ -z "$n" ] || [ "$n" -eq 0 ]`, and
   `^Ran [1-9][0-9]* tests?` -- a leading-zero-allowing regex matches zero). gtest does the
   same thing: `0 tests from 0 test suites` then `PASSED`, exit 0.
-- **`--tdd` values are `off|request|enforce|split|reverse`.** `none` is not one of them, and
-  `tools/batch.py --modes none` fails every arm at argument parsing with exit 2 and an
-  empty row. Rows that record `HARNESS-ERROR` are the honest outcome -- read one log
+- **There is no `--tdd` flag.** It was removed with the modes; a script that still passes
+  `--tdd` now fails at argument parsing with exit 2. That is the honest outcome -- read the log
   before re-running.
 - **`oracle = "oracle"` must be in task.toml**, not just `oracle_cmd`. Without it
   `_stage` copies nothing beside the tree and every oracle call exits **127**, which reads

@@ -26,7 +26,7 @@ from ninny.tdd import run_at_limit
 
 def state_after(test_runs, told=None):
     """A state that has been through a few suite runs, and maybe a note or two."""
-    st = TDDState(mode="enforce")
+    st = TDDState()
     st.test_runs = list(test_runs)
     st.write_steps = [5]  # a run that WROTE; otherwise the silence note fires first and wins
     st.told = list(told or [])
@@ -73,13 +73,13 @@ class TheNoteBeforeTheLimit(unittest.TestCase):
 
 class TheRecordKeepsWhatWasObserved(unittest.TestCase):
     def test_a_limit_run_lands_in_the_record_with_its_duration(self):
-        st = TDDState(mode="enforce")
+        st = TDDState()
         st.record_limit_run(step=40, kind="check", exit_code=2, seconds=4.25)
 
         self.assertEqual(st.as_dict()["limit_runs"], [[40, "check", 2, 4.2]])
 
     def test_a_finished_run_with_no_limit_runs_says_so_with_an_empty_list(self):
-        self.assertEqual(TDDState(mode="enforce").as_dict()["limit_runs"], [])
+        self.assertEqual(TDDState().as_dict()["limit_runs"], [])
 
 
 class WhatGetsRunAtTheLimit(unittest.TestCase):

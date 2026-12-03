@@ -65,12 +65,6 @@ class ThePreflightStatesWhatIsAboutToBeSpent(unittest.TestCase):
         lines, _ = preflight_lines(self.task, self.dir, "make the tanks shoot better", args_for())
         self.assertTrue(any("names no file path at all" in line for line in lines))
 
-    def test_enforce_without_a_test_glob_is_refused(self):
-        _, refusal = preflight_lines(self.task, self.dir, "edit src/sim.cpp",
-                                     args_for(tdd="enforce", test_glob=[]))
-        self.assertIn("REFUSING", refusal)
-        self.assertIn("--test-glob", refusal)
-
     def test_enforce_with_a_glob_is_allowed(self):
         _, refusal = preflight_lines(self.task, self.dir, "edit src/sim.cpp",
                                      args_for(tdd="enforce", test_glob=["tests/*"]))

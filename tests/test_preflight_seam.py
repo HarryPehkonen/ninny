@@ -34,8 +34,8 @@ class ThePreflightReadsTheArgumentsThatActuallyExist(unittest.TestCase):
         return build_parser().parse_args(argv + list(extra))
 
     def test_the_shape_that_crashed_now_runs(self):
-        """--repo with --tdd enforce and a glob: the exact command line that raised AttributeError."""
-        args = self.parse("--test-glob", "tests/*", "--tdd", "enforce")
+        """--repo with a declared test glob: the command line that raised AttributeError."""
+        args = self.parse("--test-glob", "tests/*")
         lines, refusal = preflight_lines(self.task, self.dir, "edit src/sim.cpp", args)
         self.assertEqual(refusal, "")
         self.assertTrue(lines)
@@ -43,13 +43,8 @@ class ThePreflightReadsTheArgumentsThatActuallyExist(unittest.TestCase):
     def test_every_argument_the_preflight_reads_exists(self):
         """Names, not values: the bug was an attribute argparse never set."""
         args = self.parse("--steps", "80")
-        for name in ("steps", "timeout", "tdd", "test_glob", "repo"):
+        for name in ("steps", "timeout", "test_glob", "repo"):
             self.assertTrue(hasattr(args, name), f"the preflight reads args.{name}")
-
-    def test_enforce_without_a_glob_is_still_refused_through_the_real_parser(self):
-        args = self.parse("--tdd", "enforce")
-        _, refusal = preflight_lines(self.task, self.dir, "edit src/sim.cpp", args)
-        self.assertIn("REFUSING", refusal)
 
     def test_the_repository_suite_timeout_is_a_dial(self):
         """--test-timeout reaches repo_task; a repository has no task.toml to declare one in."""

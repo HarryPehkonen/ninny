@@ -24,7 +24,7 @@ class FakeTask:
 
 class TheWordWhenNothingWasDeclared(unittest.TestCase):
     def state(self, globs: bool) -> TDDState:
-        return TDDState(mode="request", globs_declared=globs)
+        return TDDState(globs_declared=globs)
 
     def test_a_run_that_declared_no_globs_is_unmeasured(self):
         st = self.state(False)
@@ -40,9 +40,9 @@ class TheWordWhenNothingWasDeclared(unittest.TestCase):
         self.assertEqual(self.state(False).verdict(), "no-write")
 
     def test_the_state_learns_the_declaration_from_the_task(self):
-        self.assertFalse(TDDPolicy("request", FakeTask([]), ".").new_state().globs_declared)
+        self.assertFalse(TDDPolicy(FakeTask([]), ".").new_state().globs_declared)
         self.assertTrue(
-            TDDPolicy("request", FakeTask(["tests/own/**"]), ".").new_state().globs_declared)
+            TDDPolicy(FakeTask(["tests/own/**"]), ".").new_state().globs_declared)
 
     def test_a_double_that_says_nothing_keeps_the_benchmark_default(self):
         class Bare(FakeTask):
@@ -50,7 +50,7 @@ class TheWordWhenNothingWasDeclared(unittest.TestCase):
 
         task = Bare(["tests/*"])
         del task.test_globs
-        self.assertTrue(TDDPolicy("request", task, ".").new_state().globs_declared)
+        self.assertTrue(TDDPolicy(task, ".").new_state().globs_declared)
 
     def test_the_word_reaches_the_record(self):
         st = self.state(False)

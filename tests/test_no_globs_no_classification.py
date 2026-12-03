@@ -48,7 +48,7 @@ class Ok:
 
 
 def policy(test_globs: list[str], workdir: str) -> TDDPolicy:
-    return TDDPolicy("request", make_task(test_globs, workdir), workdir)
+    return TDDPolicy(make_task(test_globs, workdir), workdir)
 
 
 class TheRepositoryDoorDeclaresNoTestGlobs(unittest.TestCase):
@@ -130,7 +130,7 @@ class NoGlobsMeansNoClassification(unittest.TestCase):
             (Path(tmp) / "src" / "a.cpp").write_text("one\n")
             task = make_task(["tests/own/**"], tmp)
             task.src_globs = ["src/**"]
-            pol = TDDPolicy("request", task, tmp)
+            pol = TDDPolicy(task, tmp)
             state = pol.new_state()
             (Path(tmp) / "src" / "a.cpp").write_text("two\n")
             pol.observe_tree(state, 9)

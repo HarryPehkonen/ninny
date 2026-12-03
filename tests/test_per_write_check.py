@@ -56,7 +56,7 @@ class DeclarationTests(unittest.TestCase):
 
 class TheRecordTests(unittest.TestCase):
     def test_the_record_has_a_place_for_what_was_observed(self):
-        state = TDDState(mode="request")
+        state = TDDState()
         self.assertEqual(state.as_dict()["checks"], [])
         state.checks.append([7, 0, 4.1])
         self.assertEqual(state.as_dict()["checks"], [[7, 0, 4.1]])

@@ -97,46 +97,34 @@ class EditFileAction(unittest.TestCase):
         self.assertEqual(self.target.read_text(), "BETA\n")
 
 
-class TheGateSeesAnEditAsAWrite(TDDBase):
-    """The whole point: a new way to write must not be a new way past the gate or the seal."""
+class AnEditIsRecordedAsAWrite(TDDBase):
+    """A new way to write must not be a new way past the RECORD."""
 
-    def test_a_source_edit_before_a_red_is_refused_in_enforce(self):
-        policy = self.policy_for("enforce")
+    def test_a_source_edit_before_a_red_is_allowed_and_recorded(self):
+        policy = self.policy_for()
         state = policy.new_state()
-        self.assertFalse(self.allow(policy, state, an_edit("src/thing.py")),
-                         "an edit into the source before a red must be refused")
-        self.assertIn("src/thing.py", str(state.refusals))
+        self.assertTrue(self.allow(policy, state, an_edit("src/thing.py")))
+        self.apply(policy, state, an_edit("src/thing.py"), step=4)
+        self.assertEqual(state.first_src_step, 4)
+        self.assertEqual(state.last_src_step, 4)
 
-    def test_a_sealed_test_cannot_be_edited_after_the_seal_is_taken(self):
-        """Mid-run the mount stops a rewrite; the gate is the second line, once a seal exists.
-
-        What matters here is symmetry: `write_file` was already refused by this branch, and a new
-        write tool that the branch does not know about would be a way around it.
-        """
-        policy = self.policy_for("split")
+    def test_changing_the_red_suite_is_reported_not_refused(self):
+        policy = self.policy_for()
         state = policy.new_state()
         (self.work / TEST_FILE).parent.mkdir(parents=True, exist_ok=True)
         (self.work / TEST_FILE).write_text("assert False\n")
         self.apply(policy, state, self.write(TEST_FILE, "assert False\n"), step=3)
         self.apply(policy, state, self.run_tests(), exit_code=1, step=4)
+        self.assertTrue(state.sealed, "the red should have taken a seal")
+        self.assertTrue(self.allow(policy, state, an_edit(TEST_FILE)),
+                        "without a gate, the edit is allowed")
+        (self.work / TEST_FILE).write_text("assert True\n")
         policy.close_seal(state)
-        self.assertTrue(state.sealed, "the red should have sealed the suite")
-        self.assertIn(TEST_FILE, state.sealed)
-        self.assertFalse(self.allow(policy, state, an_edit(TEST_FILE)),
-                         "the seal must refuse an edit_file into a sealed test")
-        self.assertFalse(self.allow(policy, state, self.write(TEST_FILE, "assert True\n")),
-                         "and the same for write_file: the new tool must not be a way round it")
-
-    def test_an_allowed_edit_counts_as_a_source_write(self):
-        """Otherwise green_after_last_write would call a handback fresh when it is not."""
-        policy = self.policy_for("off")
-        state = policy.new_state()
-        self.apply(policy, state, an_edit("src/thing.py"), step=4)
-        self.assertEqual(state.first_src_step, 4)
-        self.assertEqual(state.last_src_step, 4)
+        self.assertFalse(state.suite_frozen_since_red)
+        self.assertEqual(state.suite_changed_after_red, [TEST_FILE])
 
     def test_a_protected_path_cannot_be_edited(self):
-        policy = self.policy_for("off")
+        policy = self.policy_for()
         state = policy.new_state()
         self.assertFalse(self.allow(policy, state, an_edit("tools/run.sh")),
                          "tools/ is not the agent's to edit")

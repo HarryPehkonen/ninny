@@ -68,10 +68,10 @@ class Task:
     sandbox_binds: list[str] = field(default_factory=list)
     #: What the acceptance corpus is allowed to grade. One value, on purpose.
     #:
-    #: After a red the seal forbids repairing a test file, so an oracle that gates acceptance
-    #: on the submission's own suite passing fails correct code it forbade the model to fix.
-    #: It did, three times in `bits`: every arm had an implementation the corpus passed, and
-    #: failed on "the submission's own tests do not pass" over a boundary guard in a sealed
+    #: A submission's own suite is the model's work, not the acceptance criterion: it can be
+    #: wrong, and on `bits` three arms with implementations the corpus passed were rejected for a
+    #: boundary guard in their own test. The oracle grades the implementation; the suite is
+    #: recorded, not gated.
     #: file. Declared per task so the standard is stated rather than inferred, and refused by
     #: the loader if it says anything else.
     oracle_gate: str = "implementation"
@@ -124,7 +124,7 @@ def repo_task(
 ) -> Task:
     """A `Task` for a real repository: no fixture, no oracle, and no seal.
 
-    The second constructor. `ninny run --repo` is the same run loop -- the same gate, the same
+    The second constructor. `ninny run --repo` is the same run loop -- the same recorder, the same
     exit-code contract, the same record, the same `ninny verdict` -- pointed at a working copy
     instead of a benchmark fixture. Four fields carry the difference:
 

@@ -2,8 +2,8 @@
 
 One model call per step, at least one action per call, a step limit, format-error
 repair when a reply contains no usable action, and a trajectory that keeps every
-observation. The differences from mini-swe-agent are the ones that were paid for
-in measurements: four actions instead of one, a test-first gate, path
+the standard library. The differences from mini-swe-agent are the ones that were paid for
+in measurements: four actions instead of one, a test-first record, path
 confinement, and a cost that is either real or admitted to be unknown.
 """
 
@@ -57,7 +57,7 @@ class RunResult:
             f"exit={self.exit_status}  steps={self.steps}  api_calls={self.api_calls}  "
             f"cost={cost}\n"
             f"tokens: in={self.usage.get('prompt_tokens', 0)} out={self.usage.get('completion_tokens', 0)}\n"
-            f"test-first: {verdict}  (mode={self.tdd.get('mode')}, "
+            f"test-first: {verdict}  ("
             f"red_step={self.tdd.get('red_step')}{self._red_exit_note()}, "
             f"first_src_step={self.tdd.get('first_src_step')}, "
             f"writes={len(self.tdd.get('write_steps', []))}, "
@@ -79,7 +79,7 @@ class RunResult:
             return "n/a (no red)"
         added = self.tdd.get("tests_added_after_red", [])
         extra = f", {len(added)} added after the red: {', '.join(added)}" if added else ""
-        how = "read-only" if self.tdd.get("sealed_readonly") else "reported only"
+        how = "reported only"
         if frozen:
             return f"yes (sealed at step {self.tdd.get('seal_step')}, {how}{extra})"
         changed = self.tdd.get("suite_changed_after_red", [])
@@ -111,13 +111,10 @@ class Agent:
         wall_time_limit: int = 0,
         max_format_errors: int = 3,
         sandbox_note: str = "",
-        prompt_mode: str = "",
         log=print,
     ):
         self.client = client
         self.env = environment
-        # The sealed suite is made read-only once, at the step the red is banked.
-        self._sealed_applied = False
         self.policy = policy
         self.task = task
         self.workdir = Path(workdir)
@@ -127,9 +124,6 @@ class Agent:
         self.wall_time_limit = wall_time_limit
         self.max_format_errors = max_format_errors
         self.sandbox_note = sandbox_note
-        # What the model is TOLD is a different axis from what the gate BLOCKS.
-        # Empty means "same as the gate", so every existing arm keeps its behaviour.
-        self.prompt_mode = prompt_mode
         self.log = log
         self.messages: list[dict] = []
         self.steps: list[Step] = []
@@ -140,9 +134,7 @@ class Agent:
         started = time.time()
         self._started_at = started
         state = self.policy.new_state()
-        instance = render_instance(
-            self.task, str(self.workdir), self.prompt_mode or self.policy.mode, self.sandbox_note
-        )
+        instance = render_instance(self.task, str(self.workdir), self.sandbox_note)
         self.messages = [
             {"role": "system", "content": SYSTEM_TEMPLATE},
             {"role": "user", "content": instance},
@@ -225,9 +217,7 @@ class Agent:
                         f"harness ran it -> exit {fresh.exit_code}"
                     )
 
-                refusal = self.policy.gate(action, state, step, suspect)
-                if not refusal and action.is_submit():
-                    refusal = self.policy.gate_submit_reverse(state, step)
+                refusal = self.policy.guard(action, state, step, suspect)
                 if refusal:
                     self._record(step, action, False, refusal, None)
                     self._append_observation(use_tool_role, call_id, refusal)
@@ -237,7 +227,6 @@ class Agent:
                 observation = self.env.execute(action)
                 self.policy.observe(action, observation, state, step)
                 self.policy.observe_tree(state, step)
-                self._enforce_seal(state)
 
                 # The declared cheap check, after a write that landed, without being asked for.
                 # Nobody spends a step and their own tokens on a four-second build when the
@@ -329,79 +318,6 @@ class Agent:
             # role to answer into; the result goes back as the next user turn.
             self.messages.append({"role": "user", "content": f"Result:\n{text}"})
 
-    def _enforce_seal(self, state) -> None:
-        """Make the sealed suite read-only the moment a red is banked -- in `split` only.
-
-        The gate refuses a `write_file` into a sealed test file, but a shell heredoc is not a
-        `write_file`: the first live `split` run rewrote its failing test through one and the
-        gate never saw it. So where the artifact claim lives, the seal is enforced where the shell
-        cannot route around it -- the sandbox binds each sealed file read-only for the run.
-
-        The bind is the *enforcement* of that claim, so it belongs to `split` and to no other
-        mode. Everywhere else the seal is telemetry: `close_seal` still compares the suite at
-        handback and `suite_frozen_since_red` still reports it. Binding in `enforce` made two
-        layers disagree about one path -- bash was physically blocked while the file tools, which
-        run in this process and not inside the sandbox, went straight past it -- and it stopped a
-        run from fixing an assertion it had got wrong, which is the failure the `bits` arms hit.
-
-        Reported either way, and the record says which: a seal that is only *reported* is a
-        different claim from one that is *enforced*, and collapsing them would let the weaker
-        one read as the stronger.
-        """
-        if self.policy.mode != "split":
-            if state.sealed and not self._sealed_applied:
-                self._sealed_applied = True
-                self.log(
-                    f"[seal] recorded, not enforced: {self.policy.mode} makes no artifact claim "
-                    f"-- the suite is compared at handback ({', '.join(sorted(state.sealed))})"
-                )
-            return
-        sealed = state.sealed or {}
-        if not sealed or self._sealed_applied:
-            return
-        self._sealed_applied = True
-        names = ", ".join(sorted(sealed))
-        state.sealed_readonly = self.env.sandbox.seal_readonly(
-            [str(self.workdir / rel) for rel in sealed], ancestors=self._sealed_ancestors(sealed)
-        )
-        if state.sealed_readonly:
-            frozen = self.env.sandbox.sealed_ancestors
-            detail = f" (ancestors frozen: {', '.join(frozen)})" if frozen else ""
-            self.log(f"[seal] read-only for the rest of the run: {names}{detail}")
-        else:
-            self.log(
-                f"[seal] sealed in the record but NOT enforced -- sandbox "
-                f"{self.env.sandbox.name!r} cannot make a path read-only: {names}"
-            )
-
-    def _sealed_ancestors(self, sealed) -> list[str]:
-        """The directories to freeze so a sealed file cannot be renamed off its path.
-
-        Freezing the FILE is not enough. The first live sealed run renamed the whole suite
-        directory (`tests/own` -> `ownX`) and wrote a fresh suite at the same path, and a rename
-        needs write permission on the PARENT of the thing being renamed, not on the file. So the
-        parent's parent is frozen as well -- and the suite directory is re-opened writable
-        afterwards, so new test files are still allowed.
-
-        Two directories are never frozen: the working tree itself (that would freeze every
-        source write the model still has to make) and anything that holds source. A level that
-        cannot be frozen is left open on purpose, and the record still reports a broken seal.
-        """
-        root = str(self.workdir)
-        prefixes = [glob.split("**")[0].rstrip("/") for glob in self.task.src_globs]
-        out: list[str] = []
-        for rel in sealed:
-            ancestor = os.path.dirname(os.path.dirname(str(self.workdir / rel)))
-            if not ancestor or ancestor == root or ancestor in out:
-                continue
-            if any(
-                ancestor == p or ancestor.startswith(p + "/") or p.startswith(ancestor + "/")
-                for p in prefixes
-            ):
-                continue
-            out.append(ancestor)
-        return out
-
     def _record(self, step: int, action, allowed: bool, observation: str, exit_code) -> None:
         self.steps.append(
             Step(step=step, action=action.name, args=action.args, allowed=allowed,
@@ -424,8 +340,6 @@ class Agent:
                 "task_root": str(self.task.root),
                 "workdir": str(self.workdir),
                 "sandbox": self.env.sandbox.name,
-                "tdd_mode": self.policy.mode,
-                "tdd_prompt_mode": self.prompt_mode or self.policy.mode,
                 "require_green": self.policy.require_green,
                 "step_limit": self.step_limit,
                 # The inputs, hashed, so a finished number can be traced back to the
@@ -460,7 +374,7 @@ class Agent:
         lines = [
             f"# {self.task.name} -- {result.model}",
             "",
-            f"- verdict: **{result.tdd.get('verdict')}** (tdd mode `{self.policy.mode}`)",
+            f"- verdict: **{result.tdd.get('verdict')}** (recorded)",
             f"- exit: `{result.exit_status}` after {result.steps} steps / {result.api_calls} model calls",
             f"- cost: "
             + (f"${result.cost:.4f}" if result.cost is not None else f"unknown -- {result.cost_note}"),

@@ -13,7 +13,7 @@ from ninny.tdd import TDDState, budget_note
 
 class TheModelIsToldBeforeItDiesSilently(unittest.TestCase):
     def state(self) -> TDDState:
-        return TDDState(mode="enforce")
+        return TDDState()
 
     def notice(self, step_limit: int, step: int, state: TDDState | None = None) -> tuple[str, str]:
         """The note at this point, asserted to exist -- so a test that expects one reads cleanly

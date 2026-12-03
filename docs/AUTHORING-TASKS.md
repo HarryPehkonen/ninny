@@ -163,8 +163,8 @@ A gate the harness itself blocks is a trap, not a standard.
   necessarily the agent's: the Node task's runs see the distro `node` 20 because that is
   what `/usr` holds, while the oracle uses whatever is first on the host's `PATH`. Worth
   knowing when a language's behaviour is version-sensitive.
-- **`--tdd none` is not a value.** The gate takes `off`; twelve arms died at argument
-  parsing before any model call and cost nothing.
+- **There is no `--tdd` flag any more.** A script that still passes one dies at argument
+  parsing before any model call and costs nothing.
 - **A refused run costs no money.** Preflight runs *inside* the sandbox before the first
   model call, which is why a toolchain mistake is a refusal rather than a wasted arm.
 - **A planted test must match the runner's own discovery rule, or it never runs.** The first
@@ -180,7 +180,7 @@ A gate the harness itself blocks is a trap, not a standard.
   told the agent to write `tests/own/*.rs`, and Cargo only autodiscovers `tests/*.rs` and
   `tests/*/main.rs`. Measured: `tests/own/merging.rs` left the suite at `exit 2` "0 passed",
   while `tests/own/main.rs` produced a real red. An agent following that README literally
-  cannot bank a red, so under `--tdd enforce` the task is unsolvable. The README now names
+  cannot bank a red, so under the old `enforce` mode the task was unsolvable. The README now names
   `main.rs` and explains `mod`, and its example is code that is run.
 - **`fixed/` has to be changed with `tree/`.** Every frozen file the tree carries lives in
   `fixed/` too, so a correction applied to one without the other makes the answer key fail its

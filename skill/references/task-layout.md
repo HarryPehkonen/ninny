@@ -10,8 +10,8 @@ tasks/<name>/  task.toml  SPEC.md  tree/  oracle/
 - **The oracle must live outside `tree/`** — `load_task` refuses it otherwise, and
   `ninny check` refuses to score unless the agent could not see it, and there is no escape
   hatch -- a number produced with the answer key in reach is not worth having.
-- `test_globs` = the agent's own tests; `src_globs` = source (writes here are what
-  `enforce` gates); `protected_globs` = the instrument (`tools/**`).
+- `test_globs` = the agent's own tests; `src_globs` = source (used to classify writes for the
+  record); `protected_globs` = the instrument (`tools/**`, refused in every run).
 - `test_cmd` must FAIL when there are no tests (`run_own_tests.sh` does this on
   purpose) so a vacuous suite cannot be mistaken for a pass.
 - `preflight` commands must work INSIDE the sandbox or the run is not scored —

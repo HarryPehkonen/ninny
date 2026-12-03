@@ -75,7 +75,7 @@ def describe_test_exit(code: int | None, command: str, tests: int | None = None)
 
 
 # Conservative detector for a shell command that writes into the source tree.
-# It exists so an enforcement bypass is at least visible; it is not a guarantee.
+# It exists so a shell write the harness can name is visible in the record; it is not a guarantee.
 _SRC_WRITE_HINTS = [
     re.compile(r">>?\s*['\"]?(?P<p>[\w./-]*src/[\w./-]+)"),
     re.compile(r"\btee\s+(?:-a\s+)?['\"]?(?P<p>[\w./-]*src/[\w./-]+)"),

@@ -91,18 +91,13 @@ the same thing as `[runner] build`.
 Staging is a `git worktree` at HEAD, so your checkout is untouched and the run is isolated; the
 main repository is bound into the sandbox read-only so that git works inside. `--test-cmd` is
 required and never guessed, and `--prompt`, `--prompt-file` (or `--prompt "one line"`) supplies
-the brief. `--test-glob` (repeatable) turns on the red-first gate: without it a run only
-*records* the order of writes, with it the gate refuses a source write until a test has been
-seen to fail. On a repository whose suite is already green, `--test-glob` is a deadlock --
-every way to produce a red is itself a write -- which is why it is not the default.
+the brief. `--test-glob` (repeatable) declares which paths are tests; it only classifies
+writes for the record. Without it no write can be labelled test or source, and the verdict says
+`unmeasured` rather than `no-tests`.
 
-`request` is the default on both doors, and it is record-only. The prompt says so: a
-`request` run tells the model that writes are *not* refused and that the harness records
-whether a test failed first. `--tdd request --tdd-prompt enforce` is the exception: it renders
-the "ENFORCED in this run" block against a loose gate, as the old measured condition. It is
-not a default and it is not true of the gate. Test-first is actually enforced only by
-`--tdd enforce` or `--tdd split`, and even then only through `write_file` and `edit_file`; a
-shell write is recorded as `bypass_detected`, not blocked.
+Every run has one shape: nothing is refused to order the work, and the prompt says so. The only
+refusals are the instrument's own paths (`--protected-glob`) and a submit on a tree whose last
+observed suite run was red, once.
 
 ## The exit-code contract
 
@@ -129,7 +124,6 @@ the answer key, and the task's own runner must report a planted failing test as 
 | `--timeout N` | one bash action | `max(120, the declared suite timeout)` |
 | `--test-timeout N` | the repo's own suite | 600 |
 | `--cost-limit` | not enforced, recorded only | -- |
-| `--tdd off\|request\|enforce\|split\|reverse` | what the gate does, not what the model reads | `request` (or `enforce` for `--repo` once `--test-glob` is given) |
 
 An explicit `--timeout` always wins over the floor. A run that ends at `StepLimit` ended
 because it ran out of turns, not because anything crashed -- `--steps` is usually the dial to
@@ -198,9 +192,8 @@ the console line or the durable log; when the run is over, read the record.
 - **`the suite was stale at handback; harness ran it -> exit 0`** -- the handback rule working.
   The model wrote after its last suite run, so the harness ran the suite itself and allowed the
   submit on the strength of that green, rather than refusing on a stale result.
-- **`refused: write_file: tests/test_thing.py`** under `--tdd enforce` -- the gate doing its job.
-  Source writes are refused until a red has been observed; write the failing test first and the
-  path opens. The refusal text says which rule fired.
+- **`refused: write_file: tools/gate.sh`** -- the protected-path rule. The instrument is not
+  the work; the refusal names the path, and the run continues.
 - **`at the limit, check: 0` / `at the limit, suite: 1`** -- not failures, an observation: the run
   ended at the step limit, so the harness ran the declared cheap check and the acceptance command in
   the tree the arm left behind and recorded both exit codes. `check` 0 with `suite` 1 means the tree

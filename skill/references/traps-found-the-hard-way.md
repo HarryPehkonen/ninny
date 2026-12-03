@@ -21,9 +21,8 @@
   makes every verdict a pass. `verify-task` catches it in plain words ("it passes on the
   tree the agent starts from, so it grades nothing").
 - **A red tree is refused once**: if the last `run_tests` exited non-zero the submit is
-  refused once, in EVERY `--tdd` mode. The rule cannot be switched off, and the second
-  submit is allowed -- a refusal loop the model cannot escape measures nothing. It is a
-  quality nudge, not a test-first rule, so it is not conditional on the mode.
+  refused once. The rule cannot be switched off, and the second submit is allowed -- a refusal
+  loop the model cannot escape measures nothing. It is a quality nudge, not a test-first rule.
 - **The write gate can be routed around — trust the TREE, not the action log.** Both live
   bypasses smuggled a source change through an intermediary: a script written into the
   tree root and run (`python3 patch_x.py && rm patch_x.py`), and a `python3 - <<'EOF'`
@@ -115,7 +114,8 @@ tools/run_own_tests.sh` sees exactly the same output, prints `EXIT=1`, and its p
   that follows it cannot bank a red.** `tasks/intset/tests/own/README.md` said every
   `tests/own/*.rs` is a Cargo integration test; Cargo autodiscovers only `tests/*.rs` and
   `tests/*/main.rs`. Measured: `tests/own/merging.rs` left the suite at exit 2 "0 passed",
-  `tests/own/main.rs` produced a real red -- so under `--tdd enforce` that task was unsolvable.
+  `tests/own/main.rs` produced a real red -- so under the old `enforce` mode that task was
+  unsolvable.
   Fix the README, then run its own example against the answer key to prove the doc is real code.
 - **An empty frozen manifest is a vacuous pass inside an oracle.** A `frozen.sha256` emptied by a
   stray redirect makes the oracle's `while read` loop run zero times and it still prints

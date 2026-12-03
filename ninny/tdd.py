@@ -1,26 +1,13 @@
-"""Test-first, as a state machine rather than a sentence.
+"""The process record: what happened, in the order it happened.
 
-Every harness we measured *asks* for tests first, in prose, and gets it 0 times
-out of 27 runs. Ninny records whether it happened, and can refuse the two file
-tools when you ask it to enforce the order.
+Ninny does not enforce test-first. It records whether a failing test was seen before the first
+source write, and it keeps the evidence: every `run_tests` exit code, every file mutation, the
+suite at the red and the suite at handback.
 
-Modes beyond `off`:
-
-    request   never refuse anything; record what happened. The default, and the
-              control condition -- it asks what the other harnesses ask, and keeps
-              the record they do not.
-    enforce   refuse a write into the source tree through write_file/edit_file
-              until a test file exists AND a run_tests action has returned
-              non-zero. The intervention.
-    split     two rounds: the same refusal, and after the red the suite is sealed
-              read-only, so what ships is what failed.
-    reverse   allow the code first and require tests before the run may submit.
-              The control that makes the claim about ORDER rather than about how
-              many tests happened to get written.
-
-Enforcement covers the two file tools. A write through the shell is classified
-from the command text when it can be, and otherwise shows up as a bypass in the
-record -- visible, not prevented. In `request` there is nothing to bypass.
+The module keeps the name `tdd.py` because the question it answers is the test-first question.
+Nothing here refuses a write to order the work. Two refusals remain, and neither is test-first:
+the instrument's own paths (`protected_globs`), and a submit on a tree whose last observed suite
+run was red -- once, because a handback nobody can apply is not a result.
 """
 
 from __future__ import annotations
@@ -34,9 +21,6 @@ from pathlib import Path
 from ninny.actions import WRITE_ACTIONS
 from ninny.artifacts import is_ignored
 from ninny.env import FAILED_EXIT, NOTHING_RAN_EXIT, PASSED_EXIT
-
-MODES = ("off", "request", "enforce", "reverse", "split")
-
 
 # The phases the run moves through, named so the MODEL is told where it is. The state has
 # carried `phase` since the beginning and never said so out loud; these are the words for it,
@@ -57,23 +41,6 @@ NOT_A_RED = (
     "that collects nothing is exit 2 -- nothing ran -- and the harness does not bank\n"
     "it. Make it compile and assert something that is wrong, then run it again."
 )
-
-# Round two, said at the moment it becomes true. Every sentence here used to be a paragraph in
-# the preamble, read before the model knew what any of it referred to: the seal is live now, the
-# files it names are the ones that just failed, and the rule about handing back a suite nobody
-# ran applies to the tree in front of it. The text moved to where it is true; nothing was added.
-ROUND_TWO = {
-    "split": (
-        "\n\nThe suite is sealed from here. Writing under the test globs is refused, and the "
-        "files that were red are read-only in the shell too, so what you hand back has to be "
-        "the tests that failed. If a sealed test is wrong and the code cannot satisfy it, say "
-        "so in your final message -- that is the one case where handing back red is right, and "
-        "never because the implementation is inconvenient. You may still ADD test files; the "
-        "record counts them separately. And never hand back a suite you have not run since "
-        "your last change."
-    ),
-}
-
 
 def phase_line(phase: str) -> str:
     """`1/3 RED-FIRST -- write a test that RUNS and fails`."""
@@ -99,7 +66,6 @@ def phases_block() -> str:
 
 @dataclass
 class TDDState:
-    mode: str
     phase: str = "test"
     # The once-only line the model is told when the phase moves, so a phase change
     # is never silent. Deliberately not serialised: it is a message, not a measurement
@@ -148,7 +114,6 @@ class TDDState:
     checks: list[list] = field(default_factory=list)
     refusals: list[list] = field(default_factory=list)
     bypass_detected: list[list] = field(default_factory=list)
-    submit_refusals: int = 0
     red_submit_refusals: int = 0
     # The test suite as it was at the RED observation, {relpath: sha256}, and the step the
     # seal was taken. The order of the writes is one claim; the provenance of the artifact
@@ -161,9 +126,6 @@ class TDDState:
     #: Test files that appeared after the red. Not a broken seal -- the red suite is still
     #: in there, unchanged -- but a reader should not have to diff to find them.
     tests_added_after_red: list[str] = field(default_factory=list)
-    #: Whether the sealed files were made read-only (the sandbox enforces it) or only
-    #: refused by the gate (nothing stops the shell). "Reported" and "enforced" differ.
-    sealed_readonly: bool = False
     #: Which rule applied to the red: a test file the model wrote (benchmark), or any observed
     #: failure of the tree's own suite (a repository). Copied from the task when the state is
     #: created so the record can be read without the task, and so `verdict` agrees with it.
@@ -267,7 +229,6 @@ class TDDState:
 
     def as_dict(self) -> dict:
         return {
-            "mode": self.mode,
             "phase": self.phase,
             "verdict": self.verdict(),
             "write_steps": list(self.write_steps),
@@ -300,14 +261,12 @@ class TDDState:
             "limit_runs": self.limit_runs,
             "refusals": self.refusals,
             "bypass_detected": self.bypass_detected,
-            "submit_refusals": self.submit_refusals,
             "red_submit_refusals": self.red_submit_refusals,
             "own_gate_red": self.own_gate_red,
             "seal_step": self.seal_step,
             "suite_frozen_since_red": self.suite_frozen_since_red,
             "suite_changed_after_red": self.suite_changed_after_red,
             "tests_added_after_red": self.tests_added_after_red,
-            "sealed_readonly": self.sealed_readonly,
         }
 
 
@@ -452,15 +411,20 @@ def budget_note(step_limit: int, state: TDDState, step: int) -> tuple[str, str] 
 
 
 class TDDPolicy:
-    def __init__(self, mode: str, task, workdir: str | Path, require_green: bool = True):
-        if mode not in MODES:
-            raise ValueError(f"unknown tdd mode {mode!r}; expected one of {', '.join(MODES)}")
-        self.mode = mode
+    """The recorder: what happened, in the order it happened.
+
+    It does not refuse a write to order the work. Two refusals remain, and neither is
+    test-first: a write into the instrument's own files (`protected_globs`), and a submit on
+    a tree whose last observed suite run was red -- once, because a handback nobody can
+    apply is not a result.
+    """
+
+    def __init__(self, task, workdir: str | Path, require_green: bool = True):
         self.task = task
         self.workdir = Path(workdir).resolve()
         self.require_green = require_green
         # Both halves of what a run may mutate. A test file written through the shell is as real
-        # as one written with the tool, and the old src-only walk could not see it.
+        # as one written with the tool, and an src-only walk could not see it.
         self._baseline_src = snapshot(self.workdir, self._watched_globs())
 
     def _watched_globs(self) -> list[str]:
@@ -480,8 +444,7 @@ class TDDPolicy:
         # doubles in the existing tests working.
         globs = getattr(self.task, "test_globs", None)
         return TDDState(
-            mode=self.mode,
-            phase="impl" if self.mode in ("off", "reverse") else "test",
+            phase="test",
             require_test_file=getattr(self.task, "require_test_file", True),
             # An ABSENT attribute means the double does not declare anything. An empty list is a
             # declaration that nothing was declared -- a repository run without --test-glob -- and
@@ -493,9 +456,8 @@ class TDDPolicy:
         """Where a spelled path lands, relative to the working tree.
 
         Follows `..`, `.` and absolute prefixes the way a real write does, so the
-        gate classifies the destination and not the spelling. Returns the empty
-        string when the path lands outside the working tree — nothing the file
-        tools may write is ever spelled that way.
+        guard classifies the destination and not the spelling. Returns the empty
+        string when the path lands outside the working tree.
         """
         candidate = Path(path)
         target = candidate if candidate.is_absolute() else (self.workdir / candidate)
@@ -508,92 +470,23 @@ class TDDPolicy:
         except ValueError:
             return ""
 
-    def _lands_outside(self, path: str) -> bool:
-        return self._rel(path) == ""
-
-    # ---------------------------------------------------------------------- gate
-    def gate(self, action, state: TDDState, step: int, src_write_suspect: str = "") -> str:
-        """Return a refusal message to send back to the model, or '' to allow."""
+    # --------------------------------------------------------------------- guard
+    def guard(self, action, state: TDDState, step: int, src_write_suspect: str = "") -> str:
+        """The two refusals that are not about test-first. Returns a message, or '' to allow."""
         path = action.path if action.name in WRITE_ACTIONS else src_write_suspect
         rel = self._rel(path) if path else ""
         if rel and self.task.is_protected(rel):
             state.refusals.append([step, f"protected: {rel}"])
             return self._protected_message(rel)
 
-        # Handing back a tree its own tests say is broken is not a finished run, and
-        # that holds in every mode: this is not test-first, it is "is it green?".
-        # Refused once and then let through, like the no-RED submit rule, so a run
-        # cannot be trapped in a loop it cannot win.
+        # Handing back a tree its own tests say is broken is not a finished run. This is not a
+        # test-first rule -- it is "is it green?" -- and it refuses once, so a run cannot be
+        # trapped in a loop it cannot win.
         if action.is_submit() and self.require_green and state.own_gate_red:
             state.red_submit_refusals += 1
             if state.red_submit_refusals <= 1:
                 state.refusals.append([step, "submit on a red tree"])
                 return self._red_tree_message()
-
-        if self.mode not in ("enforce", "split"):
-            return ""
-
-        # A path that never lands inside the working tree cannot be a legitimate
-        # write, in the test phase or after it.
-        if path and self._lands_outside(path):
-            state.refusals.append([step, f"outside: {path}"])
-            return self._refusal_message(path, phase=state.phase)
-
-        # `split`: two rounds are the protocol. Once a red is banked the suite is sealed, so
-        # the tests that ship have to be the tests that went red -- a guarantee `enforce`
-        # cannot give, because it orders the writes and says nothing about the artifact.
-        #
-        # Sealed PER FILE, not per directory. What went red is what gets frozen; a NEW test
-        # file is still allowed, because the suite the red came from is still in there,
-        # unchanged, and adding to it is usually good work.
-        #
-        # NO DOOR, and that is deliberate. There used to be one -- a suite that could not RUN
-        # (exit 2) could be edited again, on the reasoning that nobody can be held to a suite
-        # that does not run. A live arm walked through it: it broke its own source until the
-        # suite would not import (exit 2 at step 26), was refused at step 24, and was ALLOWED at
-        # step 28 -- and the write landed, because the file tool writes from this process, and
-        # the read-only bind only reaches inside the bash sandbox. Two layers, two paths, and
-        # the door was the gap between them. A sealed file provably RAN (the seal is taken at a
-        # run that returned 1), so a later exit 2 comes from a new unsealed file or from the
-        # model's own source edits -- both of which it can still fix. There is nothing left that
-        # needs the door, and a sealed file now has no write path at all.
-        if self.mode == "split" and state.phase != "test" and state.sealed:
-            if action.name in WRITE_ACTIONS and rel in state.sealed:
-                state.refusals.append([step, f"sealed: {rel}"])
-                return self._sealed_message(rel, state.seal_step)
-
-        if state.phase != "test":
-            return ""
-        if action.name in WRITE_ACTIONS:
-            if self.task.is_src_path(rel) and not self.task.is_test_path(rel) and not state.red_ok:
-                state.refusals.append([step, rel])
-                return self._refusal_message(rel, phase=state.phase)
-        if action.name == "bash" and src_write_suspect and not state.red_ok:
-            if rel and self.task.is_src_path(rel) and not self.task.is_test_path(rel):
-                state.refusals.append([step, f"bash -> {src_write_suspect}"])
-                return self._refusal_message(src_write_suspect, via_shell=True, phase=state.phase)
-        if action.is_submit() and not state.red_ok:
-            state.submit_refusals += 1
-            if state.submit_refusals <= 1:
-                state.refusals.append([step, "submit"])
-                return self._refusal_message("the whole task", on_submit=True, phase=state.phase)
-        return ""
-
-    def gate_submit_reverse(self, state: TDDState, step: int) -> str:
-        """In reverse mode, tests are required before submitting -- the control."""
-        if self.mode != "reverse":
-            return ""
-        if state.first_test_step is None or (
-            state.first_src_step is not None and state.first_test_step <= state.first_src_step
-        ):
-            state.submit_refusals += 1
-            if state.submit_refusals <= 2:
-                state.refusals.append([step, "submit (reverse: no tests after the code)"])
-                return (
-                    "Refused: the implementation exists but no tests were written after it. "
-                    "Write tests for it using write_file under "
-                    f"{', '.join(self.task.test_globs)}, run them with run_tests, then submit."
-                )
         return ""
 
     def _red_tree_message(self) -> str:
@@ -623,8 +516,7 @@ class TDDPolicy:
         if phase == "impl":
             state.phase_news = (
                 f"Red banked at step {step} -- the suite ran and failed, which is the "
-                f"observation this gate wanted. Now {phase_line('impl')}."
-                + ROUND_TWO.get(self.mode, "")
+                f"observation this run records. Now {phase_line('impl')}."
             )
         else:
             state.phase_news = f"Phase: {phase_line(phase)}."
@@ -632,11 +524,10 @@ class TDDPolicy:
     def note_for(self, action, observation, state: TDDState) -> str:
         """The one line the model is told after an action ran, or "".
 
-        Two moments earn an interruption, and they are the two ways a run goes wrong in
-        silence: the phase moved (a red was banked, so implementation is allowed now), or the
-        suite reported that NOTHING RAN. A model that has just read `cc1plus: fatal error`
-        reads exit 2 as a failure it earned; saying otherwise at that moment is the whole
-        reason for naming the phases at all.
+        Two moments earn an interruption: the phase moved (a red was banked), or the suite
+        reported that NOTHING RAN. A model that has just read `cc1plus: fatal error` reads exit 2
+        as a failure it earned; saying otherwise at that moment is the whole reason for naming
+        the phases at all.
         """
         if state.phase_news:
             news, state.phase_news = state.phase_news, ""
@@ -646,54 +537,6 @@ class TDDPolicy:
         if observation.exit_code == NOTHING_RAN_EXIT:
             return "Nothing ran (exit 2), so nothing was observed and no red was banked. " + NOT_A_RED
         return ""
-
-    def _refusal_message(
-        self, rel: str, via_shell: bool = False, on_submit: bool = False, phase: str = "test"
-    ) -> str:
-        how = "A shell command tried to write" if via_shell else "That write"
-        # The first step has to fit the run. A benchmark declares its test globs, so naming
-        # them says exactly which files count. A repository without `--test-glob` declares
-        # none, and `', '.join([])` renders as an empty gap -- "write a test under  with
-        # write_file" -- an instruction with the destination missing, which is how a model
-        # ends up guessing. With no globs, say the true thing instead: the suite already
-        # there is what has to fail first.
-        if self.task.test_globs:
-            first_step = (
-                f"1. write a test under {', '.join(self.task.test_globs)} with write_file\n"
-            )
-        else:
-            first_step = (
-                "1. the repository's own suite has to fail first: write a test file (or make "
-                "an existing one fail) with write_file, or run the suite as it stands with "
-                "run_tests if it is already red\n"
-            )
-        return (
-            f"Refused (test-first is enforced in this run). {how} to {rel} before any test "
-            "has been seen to fail.\n"
-            f"You are in {phase_line(phase)}.\n"
-            + first_step
-            +
-            "2. run it with run_tests and look at the failure it reports\n"
-            "3. then write the implementation\n"
-            + NOT_A_RED
-            + "\n"
-            "This is not a hint about style: the run records whether a failing test was seen "
-            "first, and it cannot be recorded if it did not happen."
-        )
-
-    def _sealed_message(self, rel: str, sealed_at) -> str:
-        return (
-            f"Refused ({rel} was sealed at step {sealed_at}). A red was banked, and from that "
-            "point the files that failed are frozen: the tests that ship have to be the tests "
-            "that were red, and this run is recorded as to whether they are.\n"
-            "This file has no write path left -- the shell cannot rewrite, delete or move it, "
-            "and neither can this tool, whatever state the suite is in.\n"
-            "Write the implementation and run the suite as often as you like. You may still ADD "
-            "new test files; the record notes them separately. If a sealed test is wrong and the "
-            "implementation cannot satisfy it, say so in your final message instead of editing "
-            "it. Handing back a red suite is allowed, and a truthful one is worth more than a "
-            "green one."
-        )
 
     # ------------------------------------------------------------------- observe
     def observe(self, action, observation, state: TDDState, step: int) -> None:
@@ -841,17 +684,4 @@ class TDDPolicy:
         if any(self.task.is_src_path(path) and not self.task.is_test_path(path)
                for path in mutations):
             state.last_src_step = step
-
-        if self.mode == "enforce" and state.phase == "test":
-            for path in mutations:
-                # A bypass is a SOURCE write made while the gate was refusing source writes. With
-                # `src_globs = ["**"]` every changed file appears here, so `is_test_path` is the only
-                # thing separating a test write -- which is what the mode asks for -- from a bypass.
-                # Without it a delegate that wrote its own test file was recorded as having cheated
-                # (measured: NameGenerator, arm ng-utf8-2, step 11, whose write was its test file).
-                if self.task.is_test_path(path):
-                    continue
-                entry = [step, path]
-                if entry not in state.bypass_detected:
-                    state.bypass_detected.append(entry)
         self._baseline_src = current
