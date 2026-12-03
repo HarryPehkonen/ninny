@@ -159,7 +159,7 @@ Everything is under `runs/<subject>/<arm>/`:
 
 - `trajectory.json`, `trajectory.md` -- the record: every step, the verdict word, `red_step`,
   `first_src_step`, `write_steps`, `noop_writes`, `told`, `test_runs`, `harness_runs`,
-  `suite_frozen_since_red`, `bypass_detected`, the diff stat, the cost, and the spec/tree
+  `suite_frozen_since_red`, the diff stat, the cost, and the spec/tree
   hashes the run started from. `write_steps` is read from the tree -- a shell write and a
   deletion count, a write that changed nothing does not -- so it names what was mutated, not
   what a tool claimed.

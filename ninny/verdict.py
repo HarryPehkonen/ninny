@@ -24,7 +24,7 @@ passes on absent evidence is the failure this repo has a lesson about, and an or
 applies a patch because a key it never read was absent is worse off than one that read nothing.
 
 **Reasons are plural and specific.** "unproven" tells a caller to stop; it does not tell them what
-to do, and a delegate that was refused for a stale tree and one that was refused for a bypass are
+to do, and a delegate that was refused for a stale tree and one that was refused for a mutation
 different conversations.
 
 **The line is deterministic**, so it can be diffed, replayed and compared across runs.
@@ -97,6 +97,8 @@ def verdict_of(result: dict) -> tuple[int, dict]:
         reasons.append("the suite handed back is not the suite that went red")
     if not tdd.get("green_after_last_write"):
         reasons.append("no green observed after the last source write")
+    # Old records only: a write gate used to record writes it did not see. New records always
+    # carry an empty list, because there is no gate.
     if tdd.get("bypass_detected"):
         reasons.append(f"{len(tdd['bypass_detected'])} write(s) went round the tools: "
                        f"{tdd['bypass_detected']}")

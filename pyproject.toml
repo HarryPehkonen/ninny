@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ninny"
 version = "0.1.0"
-description = "A tiny, dependency-free coding-agent harness that enforces and measures process, not just outcomes"
+description = "A tiny, dependency-free coding-agent harness that records process, not just outcomes"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE.md" }

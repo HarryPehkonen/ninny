@@ -15,18 +15,17 @@ right.
 ## What Ninny is
 
 A stdlib-only fork of mini-swe-agent whose differentiator is **test-first recorded as a state
-machine** -- and, in `enforce` and `split`, refused at the two file tools. The default is
-`request`: it asks for test-first, records whether it happened, and refuses nothing. It runs a
-model against a frozen task tree and records, mechanically, whether a failing test was observed
-before the implementation was written. The unit of truth is the **exit code**, not the model's
+machine**. It runs a model against a frozen task tree and records, mechanically, whether a
+failing test was observed before the implementation was written. Nothing is refused to order the
+work. The unit of truth is the **exit code**, not the model's
 narration:
 
     0  the suite ran and passed
     1  the suite ran and failed      <- a RED observation
     2  the suite could not run       <- nothing was observed
 
-Everything else in the record (steps, cost, verdict, refusals, bypasses, counts) is built
-on top of those three numbers.
+Everything else in the record (steps, cost, verdict, refusals, mutations, counts) is built on
+top of those three numbers.
 
 ## What was measured
 

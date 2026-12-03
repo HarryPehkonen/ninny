@@ -113,6 +113,8 @@ class TDDState:
     # The same numbers the delegate was shown, so the record and the model never disagree.
     checks: list[list] = field(default_factory=list)
     refusals: list[list] = field(default_factory=list)
+    #: Kept for records written while a write gate existed. Always empty now: there is no
+    #: gate, so a write cannot "bypass" one. The verdict still reads it from old records.
     bypass_detected: list[list] = field(default_factory=list)
     red_submit_refusals: int = 0
     # The test suite as it was at the RED observation, {relpath: sha256}, and the step the
@@ -189,16 +191,11 @@ class TDDState:
 
         `no-tests` in a benchmark means "you wrote no test file" -- it presumes the run entered
         the test-first loop and skipped a step. A run that changed nothing never entered it, so
-        `refusals=0` and `bypasses=0` are true of it and say nothing about compliance. This is
-        the flag that tells the two apart, and the word the summary leads with.
+        `refusals=0` is true of it and says nothing about compliance. This is the flag that tells
+        the two apart, and the word the summary leads with.
 
         Read from the tree, not the action log: a run whose every edit went through a shell
-        heredoc used to report `no-write` here while its record showed `first_src_step` set by
-        the same reconciliation. The two labels contradicted each other in one record.
-
-        Hit for real 2026-10-27: `protekt-shotgun-1` spent 40 steps and 706 seconds reading a
-        123-TU C++ repository, wrote nothing, and was summarised as `refusals=0, bypasses=0`
-        beside a verdict of `no-tests`.
+        heredoc wrote files, and must not be labelled `no-write`.
         """
         return not self.write_steps
 
@@ -646,15 +643,12 @@ class TDDPolicy:
         sets `first_src_step`. Without this the verdict can silently read
         `red-no-impl` for a run that wrote its code first.
 
-        A bypass is only a bypass where the gate was supposed to refuse. In the other
-        modes nothing was gated, so recording one would mislabel the control arm of a
-        comparison as a run that cheated.
+        Every mutation is recorded, whoever made it; there is no gate for it to evade.
         """
         current = snapshot(self.workdir, self._watched_globs())
         changed = [path for path, signature in current.items()
                    if self._baseline_src.get(path) != signature]
-        # A deletion is a mutation too, and this walk could not see one before: the file is
-        # simply absent from `current`.
+        # A deletion is a mutation too: the file is simply absent from `current`.
         removed = [path for path in self._baseline_src if path not in current]
         mutations = changed + removed
 

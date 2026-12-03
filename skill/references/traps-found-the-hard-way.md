@@ -23,11 +23,11 @@
 - **A red tree is refused once**: if the last `run_tests` exited non-zero the submit is
   refused once. The rule cannot be switched off, and the second submit is allowed -- a refusal
   loop the model cannot escape measures nothing. It is a quality nudge, not a test-first rule.
-- **The write gate can be routed around — trust the TREE, not the action log.** Both live
-  bypasses smuggled a source change through an intermediary: a script written into the
-  tree root and run (`python3 patch_x.py && rm patch_x.py`), and a `python3 - <<'EOF'`
-  heredoc. The path detector can read neither. `snapshot()` reconciliation against the
-  tree caught both, which is why the tree is the arbiter of what happened.
+- **A shell write can go round the file tools — trust the TREE, not the action log.** A
+  source change made through an intermediary is invisible to the action log: a script written
+  into the tree root and run (`python3 patch_x.py && rm patch_x.py`), or a `python3 - <<'EOF'`
+  heredoc. `snapshot()` reconciliation against the tree sees both, which is why the tree is the
+  arbiter of what was written.
 - **A write that reported success may have changed nothing.** A `write_file` with the bytes
   already on disk used to count as a write and set `first_src_step`; a source file created
   by `bash` used to leave `write_steps` empty and produce `no-write` while the same
@@ -51,18 +51,18 @@
   already on disk and no index line. `tests/test_run_end_to_end.py` drives the real CLI
   with a stubbed client and stubbed prices: no network, no money.
 - **On a C++ task the first RED is usually a build error.** `cc1plus: fatal error:
-  src/*.cpp: No such file` and a genuine assertion failure both arrive as "exit 1", so a
-  `red-first` verdict on C++ can rest on a red where nothing ran at all. The runner
-  prints the distinction (BUILD FAILED versus assertion output); the record does not
-  carry it yet. Record which kind of red it was — never gate on it.
+  src/*.cpp: No such file` must be mapped to exit 2 by the runner; if the tool's status is
+  passed through it arrives as 1, and a `red-first` verdict can rest on a red where nothing
+  ran. The runner prints the distinction (BUILD FAILED versus assertion output); the contract
+  is what keeps the build error out of the record as an observation.
 - **A model may build its own second opinion.** In the live C++ run the model wrote a
   238-line Python re-implementation of the frozen spec as a differential oracle and
-  checked its C++ against it. That is not a bypass; it is the behaviour a harness wants,
+  checked its C++ against it. That is not an evasion; it is the behaviour a harness wants,
   and it costs steps (that run hit the 40-step limit while its acceptance corpus passed
   122/122 at $0.0614).
 - **A task can be unsolvable and still pass both controls.** Check that every file the task
-  REQUIRES the agent to edit is absent from `protected_globs`: the gate refuses a protected
-  write in every mode, so a required edit becomes an impossible one. `tasks/bits` shipped with
+  REQUIRES the agent to edit is absent from `protected_globs`: a protected write is refused,
+  so a required edit becomes an impossible one. `tasks/bits` shipped with
   `CMakeLists.txt` protected while its README, its own header and the oracle's comment all told
   the agent to register a target there -- no target, no compiled test; no test, no red; the task
   could not be done at all. `verify-task` passed anyway, because it grades the answer key, whose

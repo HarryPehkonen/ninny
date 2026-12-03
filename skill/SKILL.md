@@ -292,8 +292,8 @@ sites). A grep of the source is not a measurement of anything.
   the runner must catch the count itself (`[ -z "$n" ] || [ "$n" -eq 0 ]`, and
   `^Ran [1-9][0-9]* tests?` -- a leading-zero-allowing regex matches zero). gtest does the
   same thing: `0 tests from 0 test suites` then `PASSED`, exit 0.
-- **There is no `--tdd` flag.** It was removed with the modes; a script that still passes
-  `--tdd` now fails at argument parsing with exit 2. That is the honest outcome -- read the log
+- **There is no `--tdd` flag.** A script that passes one fails at argument parsing with exit 2.
+  That is the honest outcome -- read the log
   before re-running.
 - **`oracle = "oracle"` must be in task.toml**, not just `oracle_cmd`. Without it
   `_stage` copies nothing beside the tree and every oracle call exits **127**, which reads

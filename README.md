@@ -10,32 +10,15 @@ Ninny answers two questions about a model writing code, and keeps the evidence f
 2. **Was there a failing test before the implementation?** That is a first-class result,
    named in the record, not a claim in a prompt.
 
-It exists because of one measurement: across **27 clean runs with 12 models**, in two
-different harnesses, at every price point, **not one run wrote a test and watched it fail
-before writing the code it was testing.** Every harness asks for test-first in prose. None
-of them could tell you whether it happened.
+It exists because asking for test-first in prose does not make it happen -- every harness asks,
+and none of them could tell you whether it did. Ninny records the answer, with the evidence.
 
 Ninny is small on purpose: five actions, one loop, no dependencies, and a record you can
 check by hand.
 
-Most delegates hand back a diff and a sentence — *implemented, tests pass*. Ninny hands back a
-record, and a verdict a caller can gate on. This is a real run against this project's own test
-suite, asked to add one small feature, by a model that costs cents per run:
-
-```console
-$ python3 -m ninny verdict runs/dogfood-stamp/ab-dogfood60-1
-{"bypass_detected": [[20, "ninny/artifacts.py"], [24, "ninny/agent.py"], [43, "ninny/agent.py"],
- [43, "ninny/artifacts.py"]], "exit": 1, "exit_status": "Submitted", "first_src_step": 20,
- "green_after_last_write": true, "order": "red-after-code", "red_step": 44, "steps": 49,
- "suite_frozen_since_red": true, "verdict": "unproven", "reasons": ["no red before the first
- source write (order: red-after-code)", "4 write(s) went round the tools: ..."]}
-```
-
-It submitted, its patch is real, and the tree it handed back was green — every harness we measured
-would call that a pass. The verdict is **exit 1, unproven**: the source was edited at step 20 and
-the first failing test appeared at step 44, so there is no evidence the test came before the code,
-and four writes went round the tools instead of through them. Run the same command on a run whose
-tests went red first and it prints this instead:
+Most delegates hand back a diff and a sentence -- *implemented, tests pass*. Ninny hands back a
+record, and a verdict a caller can gate on. A run whose tests went red before the source changed
+prints this (paths shortened; the record holds absolute ones):
 
 ```console
 $ python3 -m ninny verdict runs/dogfood-stamp/ab-editfile2-1
@@ -44,12 +27,10 @@ $ python3 -m ninny verdict runs/dogfood-stamp/ab-editfile2-1
  "suite_frozen_since_red": true, "verdict": "artifact", "reasons": []}
 ```
 
-Recorded under the old write gate: `bypass_detected` survives in old records, and is empty in
-new ones because there is no gate to bypass. What the record still shows is the mutation itself.
-
-**0** artifact present · **1** handed back, unproven, with `reasons` naming each way · **2**
-nothing was handed back at all. Prose is not part of that contract. The idea in one line: *a
-delegate whose handback is evidence.*
+A run whose first failing test came after the source changed prints exit 1, and `reasons` names
+the order it saw. **0** artifact present -- **1** handed back, unproven -- **2** nothing was handed
+back at all. Prose is not part of that contract. The idea in one line: *a delegate whose handback
+is evidence.*
 
 ## What Ninny does with a run
 
@@ -224,11 +205,9 @@ reference files.
 When a result is reported, the paths are named. `docs/DRIVING.md` is the full manual — the five
 commands, the limits, the brief, and the lines that look like failures and are not.
 
-`diff.patch` is not decoration. "What did it change?" used to be answered by diffing two
-directories by hand, and that is how the last real bug in this project was found: a model
-edited a source file through a shell heredoc, and the record — which watched `write_file`
-and nothing else — said no source file had ever been touched. A second opinion on the same
-question is what caught it.
+`diff.patch` is not decoration. It answers "what did it change?" without diffing two
+directories by hand, and it catches a source edit made through a shell heredoc that the action
+log never saw.
 
 ### The log, and the index
 
@@ -309,22 +288,12 @@ were found by spending money on a model. The same task's `tests/own/README.md` a
 agent to write `tests/own/*.rs`, which Cargo never compiles — that README now says
 `tests/own/main.rs`, and its example is code that is run.
 
-## The modes that were removed
+## Why enforcement was removed
 
-There used to be `--tdd off|request|enforce|split|reverse`, and a second `--tdd-prompt` axis so
-an arm could be "told" without being "blocked". `enforce` refused file-tool writes until a red;
-`split` sealed the red suite read-only; `reverse` required tests before submit; `off` said
-nothing. The default also rendered the enforced wording -- "writes into the source tree are
-refused until then" -- while the gate refused nothing.
-
-The comparison that justified that design was drawn on reds later found not to be observations,
-and it was never re-run. More importantly, the promise could not be kept: the gate covered two
-file tools, and a shell command could write around it. A mode that claims more than it enforces
-is not a feature; it is a credibility cost.
-
-They are gone. What remains is the part that worked: one prompt, one behaviour, the exit-code
-contract, the order record, the mutation account, the suite comparison at handback, and the
-verdict. The old `mode` fields survive in old records; new records do not carry them.
+Ninny briefly offered modes that refused source writes until a test had failed. They were
+removed: the refusal covered `write_file` and `edit_file`, a shell command could write around it,
+and the comparison that justified it rested on reds later found not to be observations.
+Test-first is still measured and still asked for; it is no longer enforced.
 
 ### What the model is told about its own budget
 
@@ -343,7 +312,7 @@ Two notes, each said **once**, appended as a user message before the step's mode
 Both are recorded in `told` in the result, so an arm that was told and an arm that was not can never read
 alike.
 
-Measured (2026-10-27 — one brief, two arms per condition, same model, same 40-step budget, under the old `enforce` mode):
+Measured (one brief, two arms per condition, same model, same 40-step budget):
 
     baseline  40/40 steps  0 writes  no-write    diff     13 bytes
     told      40/40 steps  4 writes  red-first   diff 11,644 bytes / 3 files
@@ -430,8 +399,7 @@ and the record still shows the red run that preceded the handback.
 | `run_tests` | run the task's own test command and report the exit status |
 
 `write_file` exists because quoting a whole file through a shell is where models most often
-corrupt their own work — measured: one model had the right code and stripped the quotes out
-of its character literals on the way through the shell, turning `if (c == ',')` into
+corrupt their own work: a quote stripped from a character literal turns `if (c == ',')` into
 `if (c == ,)`.
 
 ## A task is a directory
@@ -697,9 +665,9 @@ BWRAP=$(command -v bwrap || echo ./root/usr/bin/bwrap)
 ```
 
 With `bwrap`, the agent cannot see your home directory, and cannot see the oracle you keep
-beside the task — which is what makes the test-first record attributable. In a live run the
-model went looking (`ls -la ..`, `find … -iname '*cron*'`) and found exactly one directory
-chain: its own tree. bubblewrap is Linux-only, so it is never a hard requirement; `none` is
+beside the task -- which is what makes the test-first record attributable. A run that goes
+looking (`ls -la ..`, `find … -iname '*cron*'`) finds exactly one directory chain: its own
+tree. bubblewrap is Linux-only, so it is never a hard requirement; `none` is
 the fallback and the run says so out loud.
 
 **You do not need root or a package manager to try it** (verified on Debian 13: bubblewrap
@@ -741,32 +709,23 @@ path, a body builder and a parser. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 Written down because a harness that hides its own seams is lying to you.
 
 - **A "RED" is an exit code, and it means only what the task's runner says it means.** The
-  contract above separates "the tests ran and failed" (1) from "nothing ran" (2), and the
-  distinction was measured before it was trusted: of the **36 stored runs that banked a RED,
-  the 25 that banked one where nothing executed were not observations** — in the example
-  task, 24 of its 26, every one of them `Start directory is not importable`, from a package
-  marker that did not exist yet; in the C++ task, its one red, the build error. The harder
-  task was unaffected: **0 of its 9 reds** were fake. A task whose runner exits 1 for both
-  kinds of failure keeps the old weakness, and the harness cannot see that from the outside —
-  a red is worth exactly as much as the task it came from. **What a red still does not mean
-  is that the test had teeth**: see the next limit.
+  contract above separates "the tests ran and failed" (1) from "nothing ran" (2). A task whose
+  runner exits 1 for both kinds of failure keeps the weakness, and the harness cannot see that
+  from the outside -- a red is worth exactly as much as the task it came from. **What a red
+  does not mean is that the test had teeth**: see the next limit.
 - **Order is a Python-shaped question.** `red_step < first_src_step` asks whether a test failed
-  before the first source write, and on a compiled task nothing can fail until the sources
-  compile, so the model must put *something* in `src/` first -- exactly what the C++ task's own
-  failure message recommends ("the fix is a stub"). Both C++ arms recorded here wrote a stub
-  and were reported `red-after-code` for it. The answer is not a stub detector; it is to read
-  `test_runs` and the diff, of which the verdict is only a summary. That arm's sequence --
-  `[[5,2],[7,1],[9,1],[11,0],[15,0]]` -- reads as textbook test-first, and no one-word verdict
-  could carry it. **A verdict is a summary for Python-shaped tasks; the record is the evidence
+  before the first source write. On a compiled task nothing can fail until the sources compile,
+  so the model must put *something* in `src/` first -- a stub is a source write, and the verdict
+  reads `red-after-code` even though the sequence was test-first in substance. The answer is not
+  a stub detector; it is to read `test_runs` and the diff, of which the verdict is only a
+  summary. **A verdict is a summary for Python-shaped tasks; the record is the evidence
   everywhere.**
-- **Teeth are measured but not built in.** Sabotaging 20 stored solutions of the example
-  task took 19 seconds and every one of them caught at least five of the six seeded defects —
-  so on that task an automatic check would print "all clear" every time. It is deferred until
-  a task's own tests *are* the deliverable.
-- **Five actions, with `edit_file` for changing part of a file.** The claim that stood here -- that
-  four actions cannot do a multi-file refactor -- was never measured. Three `dogfood-stamp` arms
-  are the first thing that measures it: all three reached for a shell heredoc to edit a
-  four-thousand-line file, because the only write tool took the complete file.
+- **Teeth are not built in.** A suite can be green and assert nothing, and the record cannot
+  tell you that from the exit code alone. Mutation testing is left to the caller until a task's
+  own tests *are* the deliverable; `skill/SKILL.md` has the hand-picked recipe.
+- **Five actions is a deliberate ceiling.** `edit_file` exists because a complete-file write is
+  the wrong tool for changing part of a large file. Whether five actions is enough for a
+  multi-file refactor is a question for the record, not a claim in this README.
 - **`bwrap` is Linux-only.** Deliberate, and always optional.
 
 ## Testing, and the gate
@@ -827,10 +786,9 @@ records rather than trusts:
 > 1. Loops. 2. Functionality I hadn't asked for (even if it was a reasonable next step).
 > 3. Any indication that the genie was cheating, for example by disabling or deleting tests.
 
-Ninny's mutation record and red-tree rule exist because that third one happened here, live:
-one arm manufactured a throwaway failing test to satisfy the letter of the rule, and a write
-gate that watched command text missed what a script did -- which is why the record is read from
-the tree.
+Ninny's mutation record and red-tree rule exist for that third one: a model can satisfy the
+letter of a rule with a throwaway failing test, and a write gate that watches command text
+misses what a script does -- which is why the record is read from the tree.
 
 **On what a good test is.** Beck's *Test Desiderata* names the property the teeth probe
 measures, in his words:
