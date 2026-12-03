@@ -43,21 +43,20 @@ from ninny.tdd import MODES, TDDPolicy, phases_line, run_one
 def resolve_prompt_mode(tdd: str, prompt: str) -> str:
     """Which `## Testing` block the model reads.
 
-    The gate and the words are separate axes. `request` is the loose gate: it measures the
-    order without refusing anything. On its own it used to ship a block that said there
-    was no rule about the order -- measured at red-first 2/6 and $0.0245 an arm, against
-    6/6 and $0.0140 for the same gate with the enforced wording, with zero refusals in
-    either cell. Those counts were later found to rest on reds that were not observations,
-    and the arms were never re-run; the wording stayed, the evidence did not. So a run that
-    asks for nothing now carries: TOLD by default, and blocked only if you say `enforce`.
+    The gate and the words are separate axes -- but the default must not lie about the gate.
+    `request` measures the order and refuses nothing, so its block says exactly that: writes
+    are not refused, and here is how the record is earned. `enforce` says ENFORCED because it
+    is. `reverse` keeps its own block because the enforced text describes the opposite
+    sequence (test, fail, then implement), and a reverse run told that would be a lie.
 
-    Two modes are exempt, for different reasons. `off` promises not to mention testing at
-    all. `reverse` keeps its own block because the enforced text describes the opposite
-    sequence (test, fail, then implement) and telling a reverse run that would be a lie.
+    `--tdd-prompt enforce` under a `request` gate is still reachable, and it is the one place
+    the harness deliberately says ENFORCED while refusing nothing. It exists to reproduce the
+    old "told, not blocked" arms, whose red-first counts were later found inflated and were
+    never re-run; it is an experimental condition, never the default.
     """
     if prompt:
         return prompt
-    return "enforce" if tdd == "request" else tdd
+    return tdd
 
 
 DEFAULT_TASK_DIR = ".ninny"
@@ -995,10 +994,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")
     run.add_argument("--steps", type=int, help="step limit (default: the task's)")
     run.add_argument("--tdd-prompt", choices=MODES, default="",
-                     help="which Testing block the model READS. Default: told -- the enforced "
-                          "wording for --tdd request, and --tdd itself otherwise. Setting it "
-                          "apart from --tdd is how 'told' and 'blocked' are separated when you "
-                          "are measuring instead of working")
+                     help="which Testing block the model READS. Default: the same block as "
+                          "--tdd, so a request run is told the truth -- it is not enforced. "
+                          "Passing 'enforce' under --tdd request reproduces the old 'told, not "
+                          "blocked' arm, which claims enforcement the gate does not provide")
     run.add_argument("--timeout", type=int, help="per bash action, seconds")
     run.add_argument("--check-cmd", help="a cheap check --repo runs at the step limit, e.g. a build; "
                                          "a task declares its own as [runner] build")

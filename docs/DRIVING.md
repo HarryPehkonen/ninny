@@ -96,13 +96,13 @@ the brief. `--test-glob` (repeatable) turns on the red-first gate: without it a 
 seen to fail. On a repository whose suite is already green, `--test-glob` is a deadlock --
 every way to produce a red is itself a write -- which is why it is not the default.
 
-`request` is the default on both doors, and it is record-only. The shipped prompt still says
-`## Testing (ENFORCED in this run)` and "writes into the source tree are refused until then"
-even in that mode; nothing is refused. Test-first is *enforced* only under `--tdd enforce` or
-`--tdd split`, and even there only for `write_file` and `edit_file` -- a shell command that
-writes source in a form the classifier does not recognise is recorded as `bypass_detected`
-after the fact, not stopped. Read `run.tdd_mode` in the record before quoting any verdict as
-evidence about enforcement.
+`request` is the default on both doors, and it is record-only. The prompt says so: a
+`request` run tells the model that writes are *not* refused and that the harness records
+whether a test failed first. `--tdd request --tdd-prompt enforce` is the exception: it renders
+the "ENFORCED in this run" block against a loose gate, as the old measured condition. It is
+not a default and it is not true of the gate. Test-first is actually enforced only by
+`--tdd enforce` or `--tdd split`, and even then only through `write_file` and `edit_file`; a
+shell write is recorded as `bypass_detected`, not blocked.
 
 ## The exit-code contract
 

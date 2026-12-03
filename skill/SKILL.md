@@ -49,7 +49,7 @@ python3 -m ninny verify-task --task tasks/roman   # prove the task grades correc
 python3 -m ninny doctor                     # what this machine can do
 python3 -m ninny run --task tasks/roman --model deepseek/deepseek-v4.1-flash \
     --sandbox bwrap --bwrap-path "$BWRAP" --steps 40 --name arm1
-    # told by default; add --tdd enforce to also gate writes.
+    # recorded by default; add --tdd enforce to also gate writes.
     # A SCORED run uses bwrap: --sandbox none leaves the oracle readable and the number
     # unattributable (Sandbox.hides -> None when there is no sandbox to ask).
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree
@@ -91,13 +91,13 @@ read-only), `request` (record only, the default on both doors), `reverse` (code 
 required before submit), `off`. `--tdd-prompt` chooses which Testing block the model READS,
 and the two are separate axes, both recorded (`run.tdd_mode`, `run.tdd_prompt_mode`).
 
-**The default tells the model something false.** A `request` run renders the `enforce` block,
-which says `## Testing (ENFORCED in this run)` and that source writes are refused, while the
-gate refuses nothing. The wording is deliberate (the instruction, not the refusal, is what
-moved behaviour in the arms measured) and it is still a false statement to the model. Say so
-when explaining a default run, and read `tdd_mode` beside any verdict. Only `enforce` and
-`split` can stop a write, and only for `write_file`/`edit_file`; a shell route the classifier
-does not recognise is recorded as `bypass_detected` afterwards, not prevented. Verdicts:
+**The default is truthful, and one explicit option is not.** A `request` run renders the
+request block, which says writes are **not** refused in that run and that the order is
+recorded. `--tdd request --tdd-prompt enforce` still renders the old enforced text against a
+loose gate; it exists only to reproduce that arm, and it is the one place the prompt claims a
+refusal that does not exist. Keep "what the model was told" (`tdd_prompt_mode`) separate from
+"what was enforced" (`tdd_mode`) in any write-up. Only `enforce` and `split` can stop a write,
+and only for the file tools; a shell write is recorded after the fact, not stopped. Verdicts:
 `red-first`, `red-after-code`, `no-red`, `no-tests`, `unmeasured`.
 
 **The phases are named, and the model is told which one it is in.** An `enforce`/`reverse`

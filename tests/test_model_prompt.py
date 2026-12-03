@@ -124,6 +124,7 @@ class PromptTests(unittest.TestCase):
         self.assertIn("ENFORCED", enforced)
         self.assertIn("tests/own/**", enforced)
         self.assertNotIn("ENFORCED", requested)
+        self.assertIn("does **not** enforce", requested)
 
     def test_the_prompt_carries_the_task_the_workdir_and_the_sentinel(self):
         text = render_instance(FakeTask(), "/somewhere", "request", "NO SANDBOX")
@@ -153,10 +154,13 @@ class PromptModeTests(unittest.TestCase):
 
     `enforce` ships both at once -- a stronger instruction AND a gate that refuses
     source writes -- so comparing it against `request` cannot say which one produced
-    the behaviour. The eighteen-arm batch came out enforce 6/6 red-first against
-    request 2/6, with ZERO test-first refusals in the enforce arms: the instruction is
-    the suspect, and this is the seam that can test it. `--tdd-prompt` sets the two
-    axes apart, and both are recorded so an arm can be identified afterwards.
+    the behaviour. `--tdd-prompt` sets the two axes apart, and both are recorded so an
+    arm can be identified afterwards. The default no longer separates them by lying:
+    a `request` run reads the request block, which says it is not enforced.
+
+    The explicit `request` + `enforce` combination is kept as the old experimental
+    condition -- told, not blocked. Its six-arm result was later found to rest on reds
+    that were not observations and was never re-run.
     """
 
     class FakeClient:
@@ -239,20 +243,21 @@ class PromptModeTests(unittest.TestCase):
 
 
 class DefaultPromptModeTests(unittest.TestCase):
-    """A reader who types nothing gets TOLD, because that is what the measurement says.
+    """A reader who types nothing gets the truth about the run they are in.
 
-    Six arms of `--tdd request` with the plain Testing block: red-first 2/6 at $0.0245 an
-    arm. Six arms of the same loose gate with the enforced wording: 6/6 at $0.0140, with
-    zero refusals -- the gate never fired, so the wording was the whole intervention. A
-    default run should therefore carry the wording. Two modes are exempt and for
-    different reasons: `off` promises not to mention testing at all, and `reverse` keeps
-    its own block because the enforced text describes the opposite sequence.
+    The old default sent the enforce block -- "writes into the source tree are refused"
+    -- under a gate that refused nothing. The 6/6 versus 2/6 result that justified it
+    was drawn on reds later found not to be observations, and the arms were never
+    re-run. The default now renders the request block, which says writes are not
+    refused; `--tdd-prompt enforce` still reproduces the old condition for anyone who
+    wants to measure it. `off` stays silent and `reverse` keeps its own block, because
+    the enforced text describes the opposite sequence.
     """
 
-    def test_a_default_request_run_is_told_to_write_the_test_first(self):
+    def test_a_default_request_run_is_told_the_truth(self):
         from ninny.cli import resolve_prompt_mode
 
-        self.assertEqual(resolve_prompt_mode("request", ""), "enforce")
+        self.assertEqual(resolve_prompt_mode("request", ""), "request")
 
     def test_enforce_is_unchanged(self):
         from ninny.cli import resolve_prompt_mode

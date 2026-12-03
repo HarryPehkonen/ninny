@@ -50,7 +50,8 @@ delegate whose handback is evidence.*
 
 ## What is enforced, and what is only recorded
 
-Ninny's default does **not** enforce test-first. It asks for it and records what happened.
+Ninny's default does **not** enforce test-first. It records whether a failing test came
+before the source change, the prompt says so plainly, and the record names what happened.
 That distinction is the design, and it was easy to lose in prose, so it is stated here once
 and repeated wherever the modes are listed.
 
@@ -62,10 +63,12 @@ and repeated wherever the modes are listed.
 | `reverse` | allowed; tests are required before a submit | compared | no |
 | `off` | allowed, and the model is told nothing | compared | no |
 
-The default prompt is not the default gate. `--tdd request` renders the wording that says
-test-first is **ENFORCED in this run** -- because the instruction, not the refusal, is what
-changed behaviour in the arms measured -- and then refuses nothing. That is a known defect
-in the wording, recorded under [Known limits](#known-limits), not a description of the gate.
+The default prompt says what the default gate does. `--tdd request` tells the model that
+writes are **not** refused in this run and that the order is recorded; it is told how to earn
+a red-first record, not that something will stop it. The old default -- the enforced wording
+under a loose gate -- remains reachable as `--tdd request --tdd-prompt enforce`, and is
+documented as an experimental condition whose text claims enforcement the gate does not
+provide.
 
 What is true in every mode: a handback on a red suite is refused once; where the run has a
 suite, a handback it has not re-run since the last write is run by the harness and recorded;
@@ -328,24 +331,27 @@ decides what the model reads. Six arms a cell, two tasks, oracle judged by hand:
 | **both** (`--tdd enforce`) | **6/6** | 18.2 | 0.0140 | 1 | 0 |
 | blocked only | 4/6 | 19.0 | 0.0189 | 5 | **2** |
 
-**The instruction did the work; blocking without telling is strictly worse.** Blocking
-alone cost more, produced fewer red-first runs, and is the only cell where a model evaded
-the rule.
+**In this table the instruction did the work, and blocking without telling was worse.**
+Blocking alone cost more, produced fewer red-first runs, and is the only cell where a model
+evaded the rule -- but the reds behind every cell were later found inflated, so treat this as
+a reason to re-measure, not a settled result.
 
 *That conclusion was drawn while the exit-code bug described in
 [Known limits](#known-limits) was still in the harness: most of the example task's banked
 reds were not observations of a failing test, and every cell above that includes them is
 inflated. The arms were **not re-run in this repository**, and no later sweep replaced them.
-Treat the table as what produced the current default, not as a current result.*
+Treat the table as what produced the **old** default, not as a current result.*
 
-The consequence is now the default: a run that asks for nothing is **told**. It carries the
-enforced wording with the gate left loose, and `--tdd enforce` is what adds refusal on top.
-`off` still means silent; `reverse` keeps its own block, because the enforced text describes
-the opposite sequence and telling a reverse run that would be a lie.
+The consequence is **not** the default any more. A run that asks for nothing reads the
+truthful request block: writes are not refused, and the record says whether a failing test
+came first. The told-but-loose condition survives as
+`--tdd request --tdd-prompt enforce` -- that is how the arms in the table were run, and how
+anyone can re-run them. `--tdd enforce` is what adds refusal on top; `off` still means
+silent; `reverse` keeps its own block, because the enforced text describes the opposite
+sequence and telling a reverse run that would be a lie.
 
-The honest cost of that change: it changes the conditions of every future arm, so the
-"neither" row above is historical. It was the right default for the artifact's users — an
-agent does not read your documentation, it reads your defaults.
+The table is kept as the reason the old default existed, not as a current result: the reds
+it rested on were later found not to be observations.
 
 To set the axes apart by hand, when you are measuring rather than working:
 
@@ -830,15 +836,6 @@ path, a body builder and a parser. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 Written down because a harness that hides its own seams is lying to you.
 
-- **The default prompt claims enforcement the default gate does not provide.** With
-  `--tdd request` (the default on both doors), the model reads `## Testing (ENFORCED in this
-  run)` and "writes into the source tree are refused until then"; nothing is refused. The
-  wording was kept because the instruction, not the refusal, moved behaviour in the arms that
-  were measured -- but it is a false statement to the model, and a run is only honest about
-  what it did if the reader knows the gate was loose. `run.tdd_mode: "request"` beside it is
-  the fact to read. The prompt text lives in `TDD_BLOCKS["enforce"]` in `ninny/prompt.py`, and
-  `request` reuses it; a truthful "asked, not enforced" wording would be a different stimulus
-  and has not been measured.
 - **A "RED" is an exit code, and it means only what the task's runner says it means.** The
   contract above separates "the tests ran and failed" (1) from "nothing ran" (2), and the
   distinction was measured before it was trusted: of the **36 stored runs that banked a RED,

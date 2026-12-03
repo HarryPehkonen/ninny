@@ -966,3 +966,14 @@ One consequence worth stating: runs recorded before this change used the old pro
 `write_steps` and `writes=` are not strictly comparable across the boundary. The verdicts of old
 runs are unchanged; their record is simply the older accounting.
 
+### The default prompt was made truthful (2026-12-02)
+
+The default `request` run used to render the `enforce` block -- "writes into the source tree
+are refused until then" -- under a gate that refused nothing. The arms that justified it were
+the same inflated ones, never re-run. The default now renders a request block that says writes
+are not refused, still says how to earn a red-first record, and names the phases the harness
+will report. `--tdd request --tdd-prompt enforce` remains as the explicit old condition, and
+its text is documented as a claim the gate does not support. One test changed with it:
+`DefaultPromptModeTests` was asserting the false statement, and now asserts the default says
+it is not enforced.
+

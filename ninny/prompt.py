@@ -60,10 +60,18 @@ TDD_BLOCKS = {
     "off": "",
     "request": """## Testing
 
-Write tests for the behaviour you implement. There is no rule about the order in
-which you write them.
+The harness records whether a failing test was observed before your first source write. This
+run does **not** enforce test-first: writes are not refused, and you may change the source
+first -- the record will say that is what happened. To make it show test-first, write a test
+under {test_globs}, run it with `run_tests`, and see it fail before you change the source.
+
+The run names the phase it thinks you are in:
+
+{phases}
 
 {seal}
+
+{not_a_red}
 
 """,
     "enforce": """## Testing (ENFORCED in this run)
