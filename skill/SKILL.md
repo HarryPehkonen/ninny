@@ -1,6 +1,6 @@
 ---
 name: ninny-harness
-description: Use when running or extending Ninny, the test-first harness.
+description: Use when running or extending Ninny, a harness that records test-first.
 version: 1.0.0
 author: Hermes Agent
 license: MIT
@@ -10,7 +10,7 @@ metadata:
     related_skills: [coding-model-evaluation, coding-agent-orchestration, self-hosted-quality-gates]
 ---
 
-# Ninny: the test-first coding harness
+# Ninny: the coding harness that measures test-first
 
 ## When to Use
 
@@ -19,8 +19,10 @@ metadata:
 - Comparing coding harnesses by *process* rather than by outcome.
 - Sandboxing a coding agent on Linux without root.
 
-Ninny is Harri's fork of mini-swe-agent 2.4.6 (MIT), stdlib-only. It exists to *enforce and measure* test-first, not to ask
-for it in prose. Repo is public: `HarryPehkonen/ninny`.
+Ninny is Harri's fork of mini-swe-agent 2.4.6 (MIT), stdlib-only. It exists to *record*
+test-first mechanically -- did a test fail before the source changed -- and it can enforce that
+order at the two file tools when asked. **The default run does not enforce it**: `--tdd request`
+asks in prose and records the answer. Repo is public: `HarryPehkonen/ninny`.
 
 Support files, load on demand: `references/task-layout.md` (authoring a task, editing
 `task.toml`, or asking why a write was refused), `references/traps-found-the-hard-way.md`
@@ -83,12 +85,20 @@ directory that cannot be written is a warning, never a dead run. There is no way
 off -- a record you can silence is not a record, and the runs that went wrong are the ones
 you most need to read.
 
-Modes: `--tdd` chooses what the GATE does — `enforce` (refuses source writes until a RED
-test is seen), `request` (record only, the default), `reverse` (code first, tests
-required before submit), `off`. `--tdd-prompt` chooses which Testing block the model
-READS, and the two are separate axes, both recorded (`run.tdd_mode`,
-`run.tdd_prompt_mode`). A run that asks for neither is TOLD: the enforced wording ships
-by default. Verdicts: `red-first`, `red-after-code`, `no-red`, `no-tests`, `unmeasured`.
+Modes: `--tdd` chooses what the GATE does — `enforce` (refuses source writes through the
+file tools until a RED test is seen), `split` (two rounds, and the red suite is sealed
+read-only), `request` (record only, the default on both doors), `reverse` (code first, tests
+required before submit), `off`. `--tdd-prompt` chooses which Testing block the model READS,
+and the two are separate axes, both recorded (`run.tdd_mode`, `run.tdd_prompt_mode`).
+
+**The default tells the model something false.** A `request` run renders the `enforce` block,
+which says `## Testing (ENFORCED in this run)` and that source writes are refused, while the
+gate refuses nothing. The wording is deliberate (the instruction, not the refusal, is what
+moved behaviour in the arms measured) and it is still a false statement to the model. Say so
+when explaining a default run, and read `tdd_mode` beside any verdict. Only `enforce` and
+`split` can stop a write, and only for `write_file`/`edit_file`; a shell route the classifier
+does not recognise is recorded as `bypass_detected` afterwards, not prevented. Verdicts:
+`red-first`, `red-after-code`, `no-red`, `no-tests`, `unmeasured`.
 
 **The phases are named, and the model is told which one it is in.** An `enforce`/`reverse`
 run moves through `RED-FIRST -> GREEN -> HAND BACK` (`PHASE_ORDER`/`PHASE_LABELS`/`PHASE_JOBS`
@@ -133,10 +143,13 @@ Six arms a cell, two tasks, one model, oracle hand-judged:
 ```
 cell                          red-first  steps  $/arm   refusals  bypasses
 told only  (nudge)               6/6      16.7  0.0140      0         0
-told + gated  (shipped enforce)  6/6      18.2  0.0140      1         0
+told + gated  (`--tdd enforce`)  6/6      18.2  0.0140      1         0
 gated only  (silent)             4/6      19.0  0.0189      5         2
 neither  (the old default)       2/6      19.5  0.0245      0         0
 ```
+
+These six-arm numbers were drawn before the exit-code fix and were never re-run; the red-first
+column is inflated. Use them as history, not as a current rate.
 
 - **Tell the model about the process; enforce properties of the ARTIFACT at handback.**
   On the order of writes, telling alone matched the fully gated cell at the same cost and
@@ -310,7 +323,7 @@ sites). A grep of the source is not a measurement of anything.
   the runner must catch the count itself (`[ -z "$n" ] || [ "$n" -eq 0 ]`, and
   `^Ran [1-9][0-9]* tests?` -- a leading-zero-allowing regex matches zero). gtest does the
   same thing: `0 tests from 0 test suites` then `PASSED`, exit 0.
-- **`--tdd` values are `off|request|enforce|reverse`.** `none` is not one of them, and
+- **`--tdd` values are `off|request|enforce|split|reverse`.** `none` is not one of them, and
   `tools/batch.py --modes none` fails every arm at argument parsing with exit 2 and an
   empty row. Rows that record `HARNESS-ERROR` are the honest outcome -- read one log
   before re-running.

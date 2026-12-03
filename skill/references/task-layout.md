@@ -16,10 +16,12 @@ tasks/<name>/  task.toml  SPEC.md  tree/  oracle/
   purpose) so a vacuous suite cannot be mistaken for a pass.
 - `preflight` commands must work INSIDE the sandbox or the run is not scored —
   otherwise a sandbox that hides the compiler scores every model as unable to build.
-- **`ninny verify-task --task T` automates both controls**: the oracle must be RED on
+- **`verify-task --task T` automates the two oracle controls** -- the oracle must be RED on
   the given tree and GREEN on a solved one (`fixed_tree = "fixed"` in `task.toml`, or
-  `--fixed PATH`). Exit 0 verified / 1 broken task / 2 unverified. An oracle that only
-  ever fails proves nothing; one that only ever passes grades nothing.
+  `--fixed PATH`) -- **and, when the task declares `probe_cmd`, a third**: the task's own
+  runner must report a planted failing test as exit 1 (exit 2 means the runner misreports a
+  red; exit 0 means it cannot see one). Exit 0 verified / 1 broken task / 2 unverified. An
+  oracle that only ever fails proves nothing; one that only ever passes grades nothing.
 - A red START is not a broken task. A `test_cmd` that fails on an empty suite is doing
   its job, so `verify-task` reports that as INFO and never condemns the task for it.
 - **Every harness needs its own "nothing ran" guard, and the count is the evidence.**

@@ -16,8 +16,8 @@ tasks/<name>/
   fixed/           a COMPLETE tree: the answer key, staged exactly like a submission
 ```
 
-`ninny verify-task --task tasks/<name>` is the gate on your own work, and it answers two
-questions that nothing else does:
+`ninny verify-task --task tasks/<name>` is the gate on your own work, and it checks the things
+nothing else does:
 
 ```
 INFO  own test command fails on the tree the agent starts from   (exit 2 -- expected ...)
@@ -25,7 +25,11 @@ PASS  oracle is RED on the given tree                            (exit 1)
 PASS  oracle is GREEN on the fixed tree                          (exit 0)
 ```
 
-**The two-way control is the whole value.** An oracle that only ever fails proves nothing.
+Three controls run when the task ships a `probe.sh`: the third one plants a failing test and
+requires the task's *own* runner to report it as exit 1, so a runner that answers 2 for every
+red cannot pass unnoticed. Without `probe.sh` the command says that control did not run.
+
+**The two-way oracle control is the whole value.** An oracle that only ever fails proves nothing.
 Twice in one session the corpus or the answer key was wrong and the control caught it:
 
 - a property loop fed the parser a *number* because two tables in the corpus had opposite
@@ -136,9 +140,11 @@ A gate the harness itself blocks is a trap, not a standard.
 - **A test write must land in `test_globs`.** In the Rust task, unit tests inside
   `src/lib.rs` do run under `cargo test`, but they are in `src/`, so the record never counts
   them as a test the agent wrote. The spec has to say where tests belong.
-- **Ship a stub that builds.** A 25-line stub that compiles and exits 0 makes `red-first`
+- **Ship a stub that builds.** A 25-line stub that compiles and exits 0 makes a real **RED**
   reachable in a compiled language: the first own-test run is a test that *ran* and failed
-  rather than a build error, which is the difference between a real RED and a miscount.
+  rather than a build error. It does **not** make `red-first` reachable -- the stub is a file
+  under `src/`, so it lands before the red and the verdict is `red-after-code`. That is the
+  honest result for a compiled task; do not "fix" it by removing the stub.
 - **A task whose toolchain lives outside `/usr` is refused, correctly.** `node` at
   `~/.local/bin/node` is invisible inside the sandbox, and the run stops before any model
   call:

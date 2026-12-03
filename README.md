@@ -1,6 +1,7 @@
 # Ninny
 
-A tiny coding-agent harness that **turns process into a measurement**, not a request.
+A tiny coding-agent harness that **records how the work was done** -- and can refuse source
+writes to enforce one process rule, when you ask it to.
 
 Ninny answers two questions about a model writing code, and keeps the evidence for both:
 
@@ -46,6 +47,30 @@ $ python3 -m ninny verdict runs/dogfood-stamp/ab-editfile2-1
 **0** artifact present · **1** handed back, unproven, with `reasons` naming each way · **2**
 nothing was handed back at all. Prose is not part of that contract. The idea in one line: *a
 delegate whose handback is evidence.*
+
+## What is enforced, and what is only recorded
+
+Ninny's default does **not** enforce test-first. It asks for it and records what happened.
+That distinction is the design, and it was easy to lose in prose, so it is stated here once
+and repeated wherever the modes are listed.
+
+| `--tdd` | source writes before a RED | the suite at handback | default? |
+|---|---|---|---|
+| `request` | allowed | compared, not frozen | **yes** -- task runs, and repo runs without `--test-glob` |
+| `enforce` | refused through `write_file`/`edit_file`; a shell write is classified only when the command text names it, and any other route is recorded as `bypass_detected` afterwards | compared | no |
+| `split` | refused, and the red suite is sealed read-only for every later `bash` action | frozen: the tests that ship must be the tests that were red | no |
+| `reverse` | allowed; tests are required before a submit | compared | no |
+| `off` | allowed, and the model is told nothing | compared | no |
+
+The default prompt is not the default gate. `--tdd request` renders the wording that says
+test-first is **ENFORCED in this run** -- because the instruction, not the refusal, is what
+changed behaviour in the arms measured -- and then refuses nothing. That is a known defect
+in the wording, recorded under [Known limits](#known-limits), not a description of the gate.
+
+What is true in every mode: a handback on a red suite is refused once; where the run has a
+suite, a handback it has not re-run since the last write is run by the harness and recorded;
+and a declared cheap check runs after every write that lands. Everything else about
+test-first -- the order, the count, the verdict -- is measured, not enforced.
 
 ---
 
@@ -300,7 +325,7 @@ decides what the model reads. Six arms a cell, two tasks, oracle judged by hand:
 |---|---|---|---|---|---|
 | neither (not told, no gate) | 2/6 | 19.5 | 0.0245 | 0 | 0 |
 | **told only** | **6/6** | **16.7** | **0.0140** | 0 | 0 |
-| **both** (shipped default) | **6/6** | 18.2 | 0.0140 | 1 | 0 |
+| **both** (`--tdd enforce`) | **6/6** | 18.2 | 0.0140 | 1 | 0 |
 | blocked only | 4/6 | 19.0 | 0.0189 | 5 | **2** |
 
 **The instruction did the work; blocking without telling is strictly worse.** Blocking
@@ -310,8 +335,8 @@ the rule.
 *That conclusion was drawn while the exit-code bug described in
 [Known limits](#known-limits) was still in the harness: most of the example task's banked
 reds were not observations of a failing test, and every cell above that includes them is
-inflated. The arms are being re-run before any of these rates is quoted again. Treat the
-table as what was believed at the time, not as a current result.*
+inflated. The arms were **not re-run in this repository**, and no later sweep replaced them.
+Treat the table as what produced the current default, not as a current result.*
 
 The consequence is now the default: a run that asks for nothing is **told**. It carries the
 enforced wording with the gate left loose, and `--tdd enforce` is what adds refusal on top.
@@ -397,12 +422,19 @@ caller needs in order to size it.
 --tdd off
 ```
 
+`request` is the default on both doors. It refuses nothing: the record says whether a failing
+test was seen first, and the prompt asks for one. `enforce` adds the refusal for the two file
+tools; `split` adds a real seal; `reverse` asks for the opposite order. Of the five, only
+`enforce` and `split` can stop a write, and neither can stop a shell command that writes in a
+form the classifier does not recognise -- that is recorded, not prevented.
+
 `enforce` orders the writes. `split` is the one that makes a claim about the **artifact** -- and the
 read-only bind is `split`'s alone, because the bind is what enforces that claim. Every other mode
-compares the suite at handback and reports `suite_frozen_since_red` without freezing anything: the
-moment a red is banked, the files that failed are frozen (`--ro-bind` per bash action, so a shell
-heredoc cannot route around it) and the record says whether the tests handed back are the tests
-that were red. Adding *new* test files after the red is still allowed, and counted separately.
+compares the suite at handback and reports `suite_frozen_since_red` without freezing anything. In
+`split`, the moment a red is banked, the files that failed are frozen (`--ro-bind` per bash action,
+so a shell heredoc cannot route around it), and the record says whether the tests handed back are
+the tests that were red. Adding *new* test files after the red is still allowed, and counted
+separately.
 
 ### The phases, named
 
@@ -462,14 +494,14 @@ that finds a route around the gate shows up in the trajectory instead of quietly
 The tree is the arbiter, not the action log: it caught both live bypasses in the dataset
 after the gate had missed them.
 
-## A run cannot hand back a red tree
+## A red tree is refused once at handback
 
 Test-first asks whether a test was seen to fail before the code was written. This asks a
 different question: is the thing green? If the last `run_tests` the arm ran exited
-non-zero, the submit is refused once, with the reason, in **every** mode. It is not a
-test-first rule, so it is not conditional on the test-first mode. Nothing turns it off: if you
-want to know what a model does when nobody stops it, that is a different question and a
-different tool, and answering it here would cost you every other number this one produces.
+non-zero, the first submit is refused with the reason, in **every** mode. It is not a
+test-first rule, so it is not conditional on the test-first mode. The rule cannot be switched
+off, but the second submit is allowed: a refusal loop the model cannot escape measures nothing,
+and the record still shows the red run that preceded the handback.
 
 ## The five actions
 
@@ -664,7 +696,8 @@ What this costs you, honestly:
   through a shell heredoc is caught later by the tree diff and recorded as `bypass_detected`.
 - **The count is only as good as your harness.** If the project's suite cannot say how many
   tests it has, the one signal that catches a shrinking suite is gone.
-- **Test-first ordering is the weakest metric here** and is recorded, never gated. Expect
+- **Test-first ordering is the weakest metric here** and is recorded, not gated by default.
+  It is gated only if you declare `--test-glob`, which flips the default to `enforce`. Expect
   `red-after-code` in compiled projects where the first real test run lands after a stub.
 - Runs and logs stay outside the repo (`runs/`, `~/.local/state/ninny/logs`), so adopting
   Ninny adds nothing to your checkout — not even a `.gitignore` line, unless you keep the
@@ -790,6 +823,15 @@ path, a body builder and a parser. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 Written down because a harness that hides its own seams is lying to you.
 
+- **The default prompt claims enforcement the default gate does not provide.** With
+  `--tdd request` (the default on both doors), the model reads `## Testing (ENFORCED in this
+  run)` and "writes into the source tree are refused until then"; nothing is refused. The
+  wording was kept because the instruction, not the refusal, moved behaviour in the arms that
+  were measured -- but it is a false statement to the model, and a run is only honest about
+  what it did if the reader knows the gate was loose. `run.tdd_mode: "request"` beside it is
+  the fact to read. The prompt text lives in `TDD_BLOCKS["enforce"]` in `ninny/prompt.py`, and
+  `request` reuses it; a truthful "asked, not enforced" wording would be a different stimulus
+  and has not been measured.
 - **A "RED" is an exit code, and it means only what the task's runner says it means.** The
   contract above separates "the tests ran and failed" (1) from "nothing ran" (2), and the
   distinction was measured before it was trusted: of the **36 stored runs that banked a RED,

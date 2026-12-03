@@ -47,7 +47,8 @@ def resolve_prompt_mode(tdd: str, prompt: str) -> str:
     order without refusing anything. On its own it used to ship a block that said there
     was no rule about the order -- measured at red-first 2/6 and $0.0245 an arm, against
     6/6 and $0.0140 for the same gate with the enforced wording, with zero refusals in
-    either cell. The wording was the whole intervention, so the wording is what a run that
+    either cell. Those counts were later found to rest on reds that were not observations,
+    and the arms were never re-run; the wording stayed, the evidence did not. So a run that
     asks for nothing now carries: TOLD by default, and blocked only if you say `enforce`.
 
     Two modes are exempt, for different reasons. `off` promises not to mention testing at
@@ -986,8 +987,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--base-url", help="any OpenAI-compatible endpoint; overrides --provider")
     run.add_argument("--tdd", choices=list(MODES), default=None,
                      help="what the gate does. request: measure the order, refuse nothing "
-                          "(default for a task) | enforce: also refuse src writes until a RED is "
-                          "seen (default for --repo once --test-glob is given)"
+                          "(the default on both doors) | enforce: also refuse src writes through "
+                          "the file tools until a RED is seen (default for --repo once "
+                          "--test-glob is given) | split: two rounds, red suite sealed read-only "
                           "| reverse: code first, tests required before submit | off")
     run.add_argument("--sandbox", choices=["none", "bwrap"], default="none")
     run.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")

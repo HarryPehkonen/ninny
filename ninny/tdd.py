@@ -1,23 +1,26 @@
 """Test-first, as a state machine rather than a sentence.
 
 Every harness we measured *asks* for tests first, in prose, and gets it 0 times
-out of 27 runs. Ninny enforces it, and records enough to tell the difference
-between enforcement working and enforcement being worked around.
+out of 27 runs. Ninny records whether it happened, and can refuse the two file
+tools when you ask it to enforce the order.
 
-Three modes beyond `off`:
+Modes beyond `off`:
 
-    request   never refuse anything, just record. The control condition, and
-              exactly what the other harnesses do.
-    enforce   refuse a write into the source tree until a test file exists AND a
-              run_tests action has come back non-zero. The intervention.
+    request   never refuse anything; record what happened. The default, and the
+              control condition -- it asks what the other harnesses ask, and keeps
+              the record they do not.
+    enforce   refuse a write into the source tree through write_file/edit_file
+              until a test file exists AND a run_tests action has returned
+              non-zero. The intervention.
+    split     two rounds: the same refusal, and after the red the suite is sealed
+              read-only, so what ships is what failed.
     reverse   allow the code first and require tests before the run may submit.
               The control that makes the claim about ORDER rather than about how
               many tests happened to get written.
 
-Enforcement is not trusted on its own. After every action the source tree is
-hashed, and any change while the run is still in the test phase is recorded as a
-bypass -- so a model that finds a route around the gate is visible in the
-trajectory instead of quietly winning.
+Enforcement covers the two file tools. A write through the shell is classified
+from the command text when it can be, and otherwise shows up as a bypass in the
+record -- visible, not prevented. In `request` there is nothing to bypass.
 """
 
 from __future__ import annotations

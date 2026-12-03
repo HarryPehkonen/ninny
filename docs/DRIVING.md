@@ -96,6 +96,14 @@ the brief. `--test-glob` (repeatable) turns on the red-first gate: without it a 
 seen to fail. On a repository whose suite is already green, `--test-glob` is a deadlock --
 every way to produce a red is itself a write -- which is why it is not the default.
 
+`request` is the default on both doors, and it is record-only. The shipped prompt still says
+`## Testing (ENFORCED in this run)` and "writes into the source tree are refused until then"
+even in that mode; nothing is refused. Test-first is *enforced* only under `--tdd enforce` or
+`--tdd split`, and even there only for `write_file` and `edit_file` -- a shell command that
+writes source in a form the classifier does not recognise is recorded as `bypass_detected`
+after the fact, not stopped. Read `run.tdd_mode` in the record before quoting any verdict as
+evidence about enforcement.
+
 ## The exit-code contract
 
 This is the whole reason a record is worth reading. A suite's exit code says which of three
@@ -113,7 +121,7 @@ red, and the report says so rather than counting it. This is also why `verify-ta
 has three controls, not two: the oracle must be RED on the tree an agent starts from, GREEN on
 the answer key, and the task's own runner must report a planted failing test as exit 1.
 
-## The seven limits, all adjustable
+## The limits, all adjustable
 
 | flag | what it caps | default |
 | --- | --- | --- |
@@ -121,7 +129,7 @@ the answer key, and the task's own runner must report a planted failing test as 
 | `--timeout N` | one bash action | `max(120, the declared suite timeout)` |
 | `--test-timeout N` | the repo's own suite | 600 |
 | `--cost-limit` | not enforced, recorded only | -- |
-| `--tdd off\|request\|enforce\|reverse` | what the gate does, not what the model reads | `request` |
+| `--tdd off\|request\|enforce\|split\|reverse` | what the gate does, not what the model reads | `request` (or `enforce` for `--repo` once `--test-glob` is given) |
 
 An explicit `--timeout` always wins over the floor. A run that ends at `StepLimit` ended
 because it ran out of turns, not because anything crashed -- `--steps` is usually the dial to

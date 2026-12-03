@@ -5,12 +5,20 @@ This file is the record: what was measured, what was learned, what was kept, wha
 and what is still open. It is the reference for anyone (including a future me) tempted to
 re-run the experiments or re-add the scaffolding.
 
+**Status: a dated lab notebook, not a current statement of what Ninny enforces.** The default
+run is `--tdd request`: the prompt asks for test-first and the record measures it, and the gate
+refuses nothing. Enforcement exists only under `enforce` and `split`, and only at the two file
+tools. Several numbers below predate the exit-code contract and are marked inflated; they were
+never re-run. Where this file and the code disagree, the code is right.
+
 ## What Ninny is
 
-A stdlib-only fork of mini-swe-agent whose differentiator is **test-first enforced as a
-state machine**. It runs a model against a frozen task tree and records, mechanically,
-whether a failing test was observed before the implementation was written. The unit of
-truth is the **exit code**, not the model's narration:
+A stdlib-only fork of mini-swe-agent whose differentiator is **test-first recorded as a state
+machine** -- and, in `enforce` and `split`, refused at the two file tools. The default is
+`request`: it asks for test-first, records whether it happened, and refuses nothing. It runs a
+model against a frozen task tree and records, mechanically, whether a failing test was observed
+before the implementation was written. The unit of truth is the **exit code**, not the model's
+narration:
 
     0  the suite ran and passed
     1  the suite ran and failed      <- a RED observation
@@ -32,6 +40,10 @@ assembly (nasm + ld + make).
 | verdict `red-first` | 68 |
 | verdict `red-after-code` | 11 |
 | verdict `no-red` | 15 |
+
+**Those three verdict counts predate the exit-code contract and are inflated: of the 36 stored
+runs that banked a RED, 25 had banked one where nothing executed. The campaign was never
+re-run. Quote these as historical, never as a current red-first rate.**
 
 Every arm that got past preflight and produced a tree passed its oracle — including the
 StepLimit arms. **Correctness and test-first are different measurements**: an arm can be
@@ -190,10 +202,11 @@ read the output of.**
 
 ## Lessons — about TDD enforcement and the model
 
-- **Telling the model about TDD barely changed whether it went red-first.** With the gate
-  off and the prompt on, 6/6 arms still went red-first; with the prompt off and the gate
-  on, the arms also went red-first. The prompt is cheap; the gate is for enforcement, not
-  for discovery.
+- **Telling the model about TDD barely changed whether it went red-first.** *Superseded, and
+  the original result was never trustworthy.* An early batch said this; the later 2x2 in the
+  README said the opposite (told-only 6/6 vs neither 2/6), and that table too rested on reds
+  later found inflated. Neither number should be quoted. What survives: the prompt is cheap,
+  and the gate is for enforcement, not for discovery.
 
 - **Judge, don't gate.** Every process gate tried had a legitimate exception. Gate
   properties of the *artifact* (frozen instrument unchanged, oracle outside the tree,
@@ -207,14 +220,14 @@ read the output of.**
   correctness verdict.
 
 - **A cheap model is good enough for the instrument's purpose.** deepseek-v4.1-flash:
-  68/94 red-first, all produced trees passing their oracles. The failures were budget and
-  instrument, not capability.
+  **68/94 recorded red-first -- an inflated count, see the note above** -- and all produced
+  trees passing their oracles. The failures were budget and instrument, not capability.
 
 ## Decisions — keep
 
 - Exit codes 0/1/2 and the "nothing ran" guards in every runner.
 - The oracle lives **outside** the tree; the frozen instrument is hashed.
-- `verify-task` runs both controls (RED on stub, GREEN on key).
+- `verify-task` runs the two oracle controls (RED on stub, GREEN on key) and, where the task declares one, the runner control (`probe_cmd`).
 - Test counts recorded as a number (`NINNY_TESTS: N`) so a shrinking suite leaves a trace.
 - `sandbox_binds`, expanded on the host at load time; build-output skip list.
 - The eight task fixtures stay: they are the regression suite and worked examples.
@@ -225,8 +238,9 @@ read the output of.**
   A batch is a `for` loop over `ninny run`; the CLI already prints the judge command.
 - **`runs/` and `tasks/*/checks/` deleted.** 1.3 GB of gitignored residue. The numbers they
   contained are in this file; the trees they held were graded and recorded.
-- **The told/untold 2×2 design is closed.** The question is answered; re-running it would
-  spend money to re-learn "the prompt barely matters".
+- **The told/untold 2x2 design is closed, and its answer was never established.** The first
+  table was invalidated by the exit-code bug and the re-run never happened. Re-running it is
+  open work, not a re-learning.
 - **No new tasks this cycle.** The marginal information per arm had fallen below the cost
   of authoring and grading one.
 
