@@ -112,6 +112,7 @@ class Agent:
         max_format_errors: int = 3,
         sandbox_note: str = "",
         log=print,
+        base_sha: str = "",
     ):
         self.client = client
         self.env = environment
@@ -125,6 +126,7 @@ class Agent:
         self.max_format_errors = max_format_errors
         self.sandbox_note = sandbox_note
         self.log = log
+        self.base_sha = base_sha
         self.messages: list[dict] = []
         self.steps: list[Step] = []
 
@@ -348,6 +350,12 @@ class Agent:
                 "tree_sha256": tree_digest(self.task.tree_src),
                 "test_cmd": self.task.test_cmd,
                 "oracle_cmd": self.task.oracle_cmd,
+                # What `ninny verify` needs to rebuild the handback without trusting the run:
+                # the commit a repository run was staged at ("" for a task run, whose starting
+                # tree is the task's own), and the tree as it stood when the record was written,
+                # so a patch replayed onto that start can be checked against what came back.
+                "base_sha": self.base_sha,
+                "handback_tree_sha256": tree_digest(self.workdir),
                 "started": _ts(self._started_at),
                 "finished": _ts(time.time()),
             },

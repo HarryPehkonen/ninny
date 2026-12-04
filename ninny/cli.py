@@ -3,6 +3,7 @@
     ninny run         [--task TASK] --model MODEL [options]  one model, one task
     ninny check       [--task TASK] --tree TREE              run the oracle, outside the tree
     ninny verify-task [--task TASK] [--fixed TREE]           prove the task grades correctly
+    ninny verify      RUN [--timeout N] [--out PATH]         rebuild a handback, run its acceptance
     ninny doctor                                             what this machine can do
 
 `--task` defaults to `./.ninny`, so a project that keeps its fixtures there needs no flag.
@@ -355,6 +356,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         wall_time_limit=0,
         sandbox_note=sandbox.plan(workdir)[1],
         log=(lambda _line: None) if args.quiet else print,
+        base_sha=base_sha,
     )
     result = agent.run()
     diff_stat = (
@@ -445,12 +447,17 @@ def _live_oracle_log(tree: Path, work: Path, output: str) -> Path:
     return work / "oracle.log"
 
 
-def _run_oracle(task, work: Path) -> tuple[int, str]:
+def _run_oracle(task, work: Path, timeout: float | None = None) -> tuple[int, str]:
+    """Run the oracle in a staged directory. `timeout` raises `subprocess.TimeoutExpired`.
+
+    `check` and `verify-task` run uncapped, as they always have; `ninny verify` passes its
+    `--timeout`, because there the command is replaying model-authored code and a hang must end.
+    """
     env = dict(os.environ)
     env["NINNY_TREE"] = str(work / "tree")
     env["NINNY_ORACLE"] = str(work / "oracle")
     completed = subprocess.run(task.oracle_cmd, shell=True, cwd=str(work), env=env,
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, timeout=timeout)
     output = (completed.stdout or "") + (completed.stderr or "")
     (work / "oracle.log").write_text(output)
     return completed.returncode, output
@@ -577,6 +584,36 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     line["patch"] = str(patch) if patch.is_file() else None
     print(json.dumps(line, sort_keys=True))
     return code
+
+
+# --------------------------------------------------------------------- verify
+def cmd_verify_run(args: argparse.Namespace) -> int:
+    """Rebuild a run's handback from its starting point and run the acceptance command on it.
+
+    Not `verify-task`: that one proves a TASK grades correctly; this one replays a RUN. The exit
+    code is the API -- 0 verified, 1 verification ran and failed, 2 it could not be run -- and the
+    last line is JSON for a caller that routes on it. The acceptance command runs on the host with
+    no sandbox; `ninny.verify` says so on stderr before it starts one.
+    """
+    from .verify import EXIT_FAILED, EXIT_VERIFIED, verify_run
+
+    run_dir = Path(args.run).expanduser()
+    out = Path(args.out).expanduser() if args.out else None
+    result = verify_run(run_dir, timeout=args.timeout, out=out)
+    for line in result.stages:
+        print(line)
+    if result.exit_code == EXIT_VERIFIED:
+        print(f"verified: patch applies, tree hash matches, acceptance exit {result.command_exit}")
+    elif result.exit_code == EXIT_FAILED:
+        print(f"not verified: {'; '.join(result.reasons)}")
+    else:
+        print(f"cannot verify: {'; '.join(result.reasons)}")
+    print(json.dumps({"verified": result.verified, "exit": result.exit_code,
+                      "rebuilt_tree_sha256": result.rebuilt_tree_sha256,
+                      "reasons": result.reasons}))
+    _record(args, verdict={EXIT_VERIFIED: "verified", EXIT_FAILED: "not-verified"}.get(
+        result.exit_code, "cannot-verify"), run_dir=run_dir.resolve())
+    return result.exit_code
 
 
 # ---------------------------------------------------------------- verify-task
@@ -971,6 +1008,17 @@ def build_parser() -> argparse.ArgumentParser:
         "verdict", help="say whether a run's handback is evidence, in one line")
     verdict_parser.add_argument("run", help="a run directory, or the path to its result.json")
     verdict_parser.set_defaults(func=cmd_verdict)
+
+    verify_run_parser = sub.add_parser(
+        "verify",
+        help="rebuild a run's handback from its starting tree and run the acceptance command "
+             "(on the host, NO SANDBOX): 0 verified, 1 failed, 2 cannot verify")
+    verify_run_parser.add_argument("run", help="a run directory: trajectory.json, diff.patch, tree/")
+    verify_run_parser.add_argument("--timeout", type=int, default=600,
+                                   help="seconds for the acceptance command (default 600)")
+    verify_run_parser.add_argument("--out", help="scratch root, outside the run directory "
+                                                 "(default: $TMPDIR/ninny-verify/<run-name>)")
+    verify_run_parser.set_defaults(func=cmd_verify_run)
 
     verify = sub.add_parser(
         "verify-task",

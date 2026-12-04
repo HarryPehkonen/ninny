@@ -87,13 +87,20 @@ def tree_diff(before: Path, after: Path) -> tuple[str, str]:
             tofile=f"b/{rel}" if in_new else "/dev/null",
             n=3,
         ):
+            changed_line = line.startswith("+") and not line.startswith("+++") or (
+                line.startswith("-") and not line.startswith("---"))
+            # A file whose last line has no trailing newline must say so, or the patch adds
+            # one and the rebuilt tree cannot match the handback it is supposed to reproduce.
+            # This is the marker `git apply` and `patch` both read.
             if not line.endswith("\n"):
-                line += "\n"
-            if line.startswith("+") and not line.startswith("+++"):
-                plus += 1
-            elif line.startswith("-") and not line.startswith("---"):
-                minus += 1
-            chunks.append(line)
+                chunks.append(line + "\n\\ No newline at end of file\n")
+            else:
+                chunks.append(line)
+            if changed_line:
+                if line.startswith("+"):
+                    plus += 1
+                else:
+                    minus += 1
 
     added = sorted(set(new) - set(old))
     removed = sorted(set(old) - set(new))

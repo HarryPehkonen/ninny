@@ -156,6 +156,10 @@ python3 -m ninny check --task tasks/roman --tree runs/roman/<arm>/tree
 
 # 4. and ask whether the handback is evidence at all: 0 artifact, 1 unproven, 2 nothing back
 python3 -m ninny verdict runs/roman/<arm>
+
+# 5. rebuild the handback from the starting tree and run the acceptance command on the rebuild:
+#    0 verified, 1 failed, 2 cannot verify. It runs the patch's code ON THE HOST, unsandboxed.
+python3 -m ninny verify runs/roman/<arm>
 ```
 
 Step 2 prints a record; step 3 is the artifact's verdict and step 4 the handback's, and both are
@@ -182,11 +186,13 @@ exit 0
 
 ## What every run leaves behind
 
-A number you cannot re-derive is a rumour. A run directory holds five things, and `check` adds
-a sixth:
+A number you cannot re-derive is a rumour. A run directory holds five things; `check` adds
+a sixth, and `verify` two more:
 
 - `trajectory.json` / `trajectory.md` — the record: every step, every refusal, the verdict, the
-  cost, and the hashes of the spec and the starting tree it came from
+  cost, the hashes of the spec and the starting tree it came from, the commit a repository run was
+  staged at (`base_sha`, empty for a task run), and the hash of the tree it handed back
+  (`handback_tree_sha256`)
 - `diff.patch` — what the run actually changed, against the tree it started from. This is the
   deliverable.
 - `result.json` — the record's machine-readable front matter, written **while the run is still
@@ -195,6 +201,7 @@ a sixth:
 - `tree/` — the arm's working copy, left in place so the patch can be applied and the work read
 - `oracle.log` — written by `check`, **beside the tree it graded**, so a graded arm keeps its
   evidence; absent until you run `check`
+- `verify.json` / `verify.log` — written by `verify` (below); absent until you run it
 - and, outside the run directory, a **transcript in the state directory** and one line in an
   index over every invocation
 
@@ -202,12 +209,45 @@ An agent that wants these instructions in the form its own runtime loads -- trig
 found the hard way, the measured tables -- reads `skill/SKILL.md`, which ships here with its three
 reference files.
 
-When a result is reported, the paths are named. `docs/DRIVING.md` is the full manual — the five
+When a result is reported, the paths are named. `docs/DRIVING.md` is the full manual — the six
 commands, the limits, the brief, and the lines that look like failures and are not.
 
 `diff.patch` is not decoration. It answers "what did it change?" without diffing two
 directories by hand, and it catches a source edit made through a shell heredoc that the action
 log never saw.
+
+### Verification
+
+A verdict reads the run's own record. `ninny verify <run>` checks the handback without trusting it:
+
+- **What is rebuilt.** The pristine starting point -- a copy of the task's `tree/`, or a fresh
+  worktree of the repository at `base_sha` -- with the run's `diff.patch` applied to it (`git apply`,
+  then `patch` as the fallback). The run's own `tree/` is never read: it is the thing in question.
+- **What is compared.** The rebuilt tree's hash against `handback_tree_sha256` in the record. A patch
+  that does not reproduce the tree that came back fails here, and the acceptance command is not run.
+- **What is run.** The acceptance command, on the rebuilt tree: the task's oracle (staged beside the
+  tree, as `check` does it), or a repository run's `test_cmd`. `--timeout` caps it (600 s by default).
+- **The exit code.** `0` verified; `1` verification ran and failed (the patch does not apply, the
+  hash does not match, or the acceptance command did not exit 0); `2` it could not be run at all (no
+  `trajectory.json`, no `diff.patch`, a record without `handback_tree_sha256`, a base commit that is
+  gone, a task with no `oracle_cmd`). A 2 says nothing about the work.
+
+Each stage prints one line, then a summary line and one JSON line:
+
+```
+verified: patch applies, tree hash matches, acceptance exit 0
+{"verified": true, "exit": 0, "rebuilt_tree_sha256": "<hash>", "reasons": []}
+```
+
+`verify.json` (the result, both hashes, the command and its exit, the duration, the timeout) and
+`verify.log` (the command's output, both streams, as captured) are written beside the run. Scratch
+lives under `$TMPDIR/ninny-verify/<run-name>` (or `--out`, which may not be inside the run) and is
+removed afterwards, the repository worktree included.
+
+**There is no sandbox here.** A model-authored patch is untrusted code and the acceptance command
+executes it, on this host, as you. `verify` prints `NO SANDBOX` on stderr every time it runs one.
+A `verified` means the handback reproduces and passes; it does not mean the patch was safe to run.
+`verdict` does not consult `verify.json` yet: an `artifact` is still the record's word alone.
 
 ### The log, and the index
 

@@ -5,6 +5,8 @@ change?" meant diffing two directories by hand. That is the first thing anyone a
 and it is the artifact that catches a model which rewrote a file it meant to edit.
 """
 
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +90,23 @@ class DiffTests(unittest.TestCase):
         self.assertTrue(out.is_file())
         self.assertIn("+value = 2", out.read_text())
         self.assertIn("1 changed", stat)
+
+    def test_a_file_without_a_trailing_newline_round_trips(self):
+        """A patch that adds a newline cannot reproduce the handback it describes."""
+        (self.before / "src" / "keep.py").write_text("value = 0")
+        (self.after / "src" / "keep.py").write_text("value = 1")
+        patch, _ = tree_diff(self.before, self.after)
+        self.assertIn("\\ No newline at end of file", patch)
+
+        rebuilt = self.root / "rebuilt"
+        shutil.copytree(self.before, rebuilt)
+        patch_file = self.root / "no-newline.patch"
+        patch_file.write_text(patch)
+        done = subprocess.run(["patch", "-p1", "--batch", "--forward", "-i", str(patch_file)],
+                              cwd=str(rebuilt), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((rebuilt / "src" / "keep.py").read_text(), "value = 1")
+        self.assertEqual(tree_digest(rebuilt), tree_digest(self.after))
 
 
 class DigestTests(unittest.TestCase):

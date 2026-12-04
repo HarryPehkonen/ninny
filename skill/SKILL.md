@@ -52,6 +52,12 @@ python3 -m ninny run --task tasks/roman --model deepseek/deepseek-v4.1-flash \
     # A SCORED run uses bwrap: --sandbox none leaves the oracle readable and the number
     # unattributable (Sandbox.hides -> None when there is no sandbox to ask).
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree
+python3 -m ninny verdict runs/roman/arm1    # the handback, from the record: 0 artifact | 1 unproven | 2 nothing
+python3 -m ninny verify runs/roman/arm1     # rebuild it from the starting tree + diff.patch, compare the hash
+    # with the record's handback_tree_sha256, run the acceptance command on the rebuild:
+    # 0 verified | 1 failed | 2 cannot verify. Writes verify.json + verify.log beside the run.
+    # NO SANDBOX: the acceptance command runs the model's patch on the host, as you.
+    # `artifact` is NOT yet gated on it (that is Slice 2): read both.
 ```
 
 Every run leaves FOUR things, and a reported result names them: `trajectory.json/.md`

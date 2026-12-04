@@ -2,7 +2,7 @@
 
 This is the manual for the tool, written so that a clone of this repository and a Python
 interpreter are the whole requirement. If you are an agent being pointed at this file: the
-short version is `doctor`, `verify-task`, `run`, `verdict`, and the exit codes are the API.
+short version is `doctor`, `verify-task`, `run`, `verdict`, `verify`, and the exit codes are the API.
 
 Nothing here needs installing. Ninny imports only the standard library.
 
@@ -37,7 +37,7 @@ python3 -m ninny doctor
   answers it either way. A run without a sandbox is still a run, but the number it produces is not attributable,
   because the answer was inside the tree the whole time. Ninny says so when it starts.
 
-## The five commands
+## The six commands
 
 ```bash
 python3 -m ninny doctor                        # what this machine can do, and where the model is
@@ -46,6 +46,7 @@ python3 -m ninny run --task tasks/roman --model <model-id> \
     --sandbox bwrap --bwrap-path "$BWRAP" --steps 40 --name arm1
 python3 -m ninny verdict runs/roman/arm1       # grade the HANDBACK: 0 artifact | 1 unproven | 2 nothing
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree   # grade the ARTIFACT against the oracle
+python3 -m ninny verify runs/roman/arm1        # REBUILD the handback, then run acceptance: 0 verified | 1 failed | 2 cannot verify
 ```
 
 `verdict` and `check` are different questions and both work on either door. `verdict` reads the
@@ -168,6 +169,14 @@ Everything is under `runs/<subject>/<arm>/`:
 - `result.json` -- the record's machine-readable front matter, written INCREMENTALLY while the
   run is still going.
 - `oracle.log` -- written by `check`, beside the tree it graded.
+- `verify.json` -- written by `verify`: `verified`, `exit`, `reasons`, `expected_tree_sha256` (from the
+  record), `rebuilt_tree_sha256`, `command`, `command_exit`, `duration_s`, `verified_at`, `timeout`.
+  Rewritten on every verification, together with
+- `verify.log` -- the acceptance command's output, both streams, exactly as captured; empty when no
+  command ran (the patch did not apply, or the hashes did not match).
+- `base_sha` and `handback_tree_sha256` in the record's `run` block -- the commit a repository run was
+  staged at (empty for a task run) and the hash of the tree it handed back, which is what `verify`
+  rebuilds against. `result.json` does not carry them.
 - `checks` in the record -- the declared cheap check, run on the harness's own initiative after every
   write that landed: `[step, exit, seconds]`. The same line the delegate was shown, so the record and
   the model can never disagree about what the tree was doing.
@@ -248,8 +257,28 @@ Ninny reads, and a toolchain with no cheap check declares none.
 `check --task <task> --tree <tree>` runs a task's oracle. A repository has no oracle, so
 `check --repo <path> --test-cmd "<cmd>" --tree <tree>` re-runs the command the run was graded on, in the
 tree it left behind, and reports the same contract: `GATE PASSED`, `GATE FAILED`, or `NOTHING OBSERVED`
-with exit 2. It is the only independent validation a repository artifact gets -- `verdict` grades the
-handback, and the acceptance evidence is otherwise whatever the harness recorded about itself.
+with exit 2. It and `verify` are the independent validations a repository artifact gets -- `verdict`
+grades the handback, and the acceptance evidence is otherwise whatever the harness recorded about itself.
+
+## `verify` rebuilds the handback
+
+`verify <run>` takes the pristine start -- a copy of the task's `tree/`, or a worktree of the
+repository at `base_sha` -- applies `diff.patch`, requires the rebuilt tree's hash to equal
+`handback_tree_sha256`, and only then runs the acceptance command there: the task's oracle, or the
+repository run's `test_cmd`, capped by `--timeout` (600 s). Scratch goes under
+`$TMPDIR/ninny-verify/<run-name>` or `--out`, never inside the run, and is removed afterwards.
+
+```
+0  verified: the patch applies, the hashes match, the acceptance command exited 0
+1  verification ran and failed: the patch does not apply, the hashes differ, or acceptance was non-zero
+2  cannot verify: no trajectory.json or diff.patch, no handback_tree_sha256, the base commit is gone,
+   or the task declares no oracle_cmd -- nothing was learned about the work
+```
+
+It prints one line per stage, a summary line, and a final JSON line
+(`verified`, `exit`, `rebuilt_tree_sha256`, `reasons`). **The acceptance command runs on the host, as
+you, with no sandbox**, and executes model-authored code; `verify` says `NO SANDBOX` on stderr each
+time. `verdict` does not read `verify.json` yet, so an `artifact` is still not gated on it.
 
 ## Reproducing a number
 

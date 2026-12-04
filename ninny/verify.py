@@ -1,0 +1,299 @@
+"""`ninny verify <run>`: rebuild a handback from its starting point, and run the acceptance command on it.
+
+A verdict reads the run's own record. It can say the right things happened -- a red, a green after the
+last write -- and still not prove that `diff.patch` turns the starting tree into the tree that came back,
+or that the acceptance command passes on that tree. Both are mechanical questions, so this answers them
+mechanically: copy the pristine starting tree (a task's `tree/`, or a repository's commit), apply the
+patch, compare the rebuilt tree's digest with the one recorded at handback, and only then run the
+acceptance command there. Nothing here reads the run's own `tree/`, because that is the thing in question.
+
+The exit code is the API, as everywhere else: 0 verified, 1 verification ran and failed, 2 it could not
+be run at all. A 2 is never a failing patch -- a missing record or a vanished base commit says nothing
+about the work.
+
+SECURITY: a model-authored patch is untrusted code, and the acceptance command executes it. This slice
+runs that command ON THE HOST, as the invoking user, with the user's environment and network -- there is
+no sandbox. It says so on stderr every time it runs one. Do not read a `verified` as "this patch was
+safe to run"; isolation (bwrap-wrapped verification) is a later slice.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ninny.artifacts import tree_digest
+from ninny.cli import _run_oracle, _stage
+from ninny.config import ConfigError, load_task
+
+EXIT_VERIFIED = 0
+EXIT_FAILED = 1
+EXIT_CANNOT = 2
+
+# What `write_diff` and `write_worktree_diff` put in `diff.patch` when the run changed nothing. It is
+# not a patch, so neither `git apply` nor `patch` accepts it, and a run that handed back the starting
+# tree untouched would otherwise read as "patch does not apply" -- a failure the run did not commit.
+NO_CHANGES = "(no changes)\n"
+
+NO_SANDBOX_WARNING = (
+    "ninny verify: NO SANDBOX -- the acceptance command runs a model-authored patch on this host, "
+    "as you, with your environment and network"
+)
+
+
+@dataclass
+class VerifyResult:
+    verified: bool
+    exit_code: int          # 0 / 1 / 2
+    reasons: list[str]
+    rebuilt_tree_sha256: str
+    expected_tree_sha256: str
+    command: str
+    command_exit: int | None
+    duration_s: float
+    #: One human line per stage that ran, in order. Kept on the result rather than printed here so
+    #: the function stays callable from a test without capturing stdout.
+    stages: list[str] = field(default_factory=list)
+
+
+class _Stop(Exception):
+    """End verification here with this exit code; the reason is already on the result."""
+
+
+def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None) -> VerifyResult:
+    """Rebuild `run_dir`'s handback from its starting point and run its acceptance command on it.
+
+    Writes `verify.json` and `verify.log` beside the run whenever the run directory exists, whatever
+    the outcome: a verification that left no record is indistinguishable from one never attempted.
+
+    SECURITY: the acceptance command runs the patch's code on the host, unsandboxed, as the caller.
+    A `NO SANDBOX` warning goes to stderr before it starts. Nothing here claims isolation.
+    """
+    started = time.monotonic()
+    run_dir = Path(run_dir).expanduser().resolve()
+    result = VerifyResult(verified=False, exit_code=EXIT_CANNOT, reasons=[],
+                          rebuilt_tree_sha256="", expected_tree_sha256="", command="",
+                          command_exit=None, duration_s=0.0)
+    captured: list[str] = []
+    try:
+        _verify(run_dir, timeout, out, result, captured)
+    except _Stop:
+        pass
+    result.verified = result.exit_code == EXIT_VERIFIED
+    result.duration_s = round(time.monotonic() - started, 3)
+    if run_dir.is_dir():
+        _write_record(run_dir, result, timeout, "".join(captured))
+    return result
+
+
+# ------------------------------------------------------------------ the steps
+def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
+            captured: list[str]) -> None:
+    def stop(code: int, *reasons: str) -> None:
+        result.exit_code = code
+        result.reasons.extend(reasons)
+        raise _Stop
+
+    # Inputs come from trajectory.json, never result.json: the verdict-facing subset does not carry
+    # the `run` block, so a verifier reading it would have nothing to rebuild from.
+    trajectory = run_dir / "trajectory.json"
+    if not trajectory.is_file():
+        stop(EXIT_CANNOT, "no trajectory.json")
+    try:
+        record = json.loads(trajectory.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        stop(EXIT_CANNOT, f"no trajectory.json: unreadable ({error})")
+    run = record.get("run") if isinstance(record, dict) else None
+    if not isinstance(run, dict):
+        stop(EXIT_CANNOT, "trajectory.json has no run block")
+
+    task_root = str(run.get("task_root") or "")
+    base_sha = str(run.get("base_sha") or "")
+    expected = str(run.get("handback_tree_sha256") or "")
+
+    patch = run_dir / "diff.patch"
+    if not patch.is_file():
+        stop(EXIT_CANNOT, "no diff.patch")
+    if not expected:
+        stop(EXIT_CANNOT, "record has no handback_tree_sha256")
+    result.expected_tree_sha256 = expected
+    if not task_root:
+        stop(EXIT_CANNOT, "record has no task_root")
+
+    root = (Path(out).expanduser() if out else
+            Path(tempfile.gettempdir()) / "ninny-verify" / run_dir.name).resolve()
+    # Scratch inside the run would put the rebuilt tree, its build output and a staged oracle into
+    # the record being verified -- and a second verify would then find them there.
+    if root == run_dir or run_dir in root.parents:
+        stop(EXIT_CANNOT, f"scratch root {root} is inside the run directory")
+    root.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="verify-", dir=root))
+    tree = scratch / "tree"
+    worktree_repo: str | None = None
+    try:
+        if base_sha:
+            result.stages.append(f"record: repository run of {task_root} at {base_sha}")
+            added = subprocess.run(
+                ["git", "-C", task_root, "worktree", "add", "--detach", str(tree), base_sha],
+                capture_output=True, text=True)
+            if added.returncode != 0:
+                stop(EXIT_CANNOT,
+                     f"base commit unavailable: {added.stderr.strip()[:200] or 'git worktree add failed'}")
+            worktree_repo = task_root
+            result.stages.append(f"rebuild: worktree at {base_sha}")
+            task = None
+        else:
+            try:
+                task = load_task(task_root)
+            except ConfigError as error:
+                stop(EXIT_CANNOT, f"task unavailable: {error}")
+            result.stages.append(f"record: task run of {task.name} ({task.root})")
+            # The run recorded its starting tree's digest. A task edited since then is no longer the
+            # start the patch was written against, and replaying onto it would blame the run for the
+            # edit -- so that is "cannot verify", not "failed".
+            started_from = str(run.get("tree_sha256") or "")
+            if started_from and tree_digest(task.tree_src) != started_from:
+                stop(EXIT_CANNOT, f"the task's starting tree has changed since the run "
+                                  f"(recorded {started_from}, now {tree_digest(task.tree_src)})")
+            shutil.copytree(task.tree_src, tree, symlinks=True)
+            result.stages.append("rebuild: copied the task's starting tree")
+
+        applied, how = _apply(patch, tree)
+        if not applied:
+            result.stages.append(f"patch: does not apply ({how})")
+            stop(EXIT_FAILED, "patch does not apply")
+        result.stages.append(f"patch: applies ({how})")
+
+        rebuilt = tree_digest(tree)
+        result.rebuilt_tree_sha256 = rebuilt
+        if rebuilt != expected:
+            result.stages.append(f"tree: rebuilt {rebuilt}, handback {expected} -- no match")
+            stop(EXIT_FAILED, f"rebuilt tree does not match the handback "
+                              f"(rebuilt {rebuilt}, handback {expected})")
+        result.stages.append(f"tree: rebuilt {rebuilt} matches the handback")
+
+        if task is not None:
+            if not task.oracle_cmd:
+                stop(EXIT_CANNOT, "task declares no oracle_cmd")
+            result.command = task.oracle_cmd
+            work = _stage(task, tree, scratch / "stage")
+            print(NO_SANDBOX_WARNING, file=sys.stderr)
+            began = time.monotonic()
+            try:
+                code, output = _run_oracle(task, work, timeout=timeout)
+            except subprocess.TimeoutExpired as expired:
+                captured.append(_text(expired.stdout) + _text(expired.stderr))
+                _timed_out(result, timeout, stop)
+            captured.append(output)
+        else:
+            command = str(run.get("test_cmd") or "")
+            if not command:
+                stop(EXIT_CANNOT, "record has no test_cmd")
+            result.command = command
+            print(NO_SANDBOX_WARNING, file=sys.stderr)
+            began = time.monotonic()
+            try:
+                done = subprocess.run(command, shell=True, cwd=str(tree), timeout=timeout,
+                                      capture_output=True, text=True)
+            except subprocess.TimeoutExpired as expired:
+                captured.append(_text(expired.stdout) + _text(expired.stderr))
+                _timed_out(result, timeout, stop)
+            code = done.returncode
+            captured.append((done.stdout or "") + (done.stderr or ""))
+
+        result.command_exit = code
+        result.stages.append(f"acceptance: `{result.command}` exit {code} "
+                             f"({time.monotonic() - began:.1f}s)")
+        if code != 0:
+            stop(EXIT_FAILED, f"acceptance command exited {code}")
+        result.exit_code = EXIT_VERIFIED
+    finally:
+        _cleanup(scratch, worktree_repo, tree, result)
+        try:
+            root.rmdir()  # only when empty: a caller's --out may hold other things
+        except OSError:
+            pass
+
+
+def _timed_out(result: VerifyResult, timeout: int, stop) -> None:
+    result.stages.append(f"acceptance: `{result.command}` cut off after {timeout}s")
+    stop(EXIT_FAILED, f"acceptance command timed out after {timeout}s")
+
+
+def _apply(patch: Path, tree: Path) -> tuple[bool, str]:
+    """Apply `patch` inside `tree`: `git apply` first, `patch` as the fallback. (applied, how)."""
+    if patch.read_text(errors="replace") == NO_CHANGES:
+        return True, "the run changed nothing"
+    # A task's scratch tree is not a repository, and `git apply` run inside some OTHER repository's
+    # subdirectory silently skips every path outside that subdirectory. The ceiling stops discovery
+    # at the tree, so an enclosing repository (a --out under a checkout) can never be the one used.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+    git = subprocess.run(["git", "apply", "--binary", "--whitespace=nowarn", "-p1", str(patch)],
+                         cwd=str(tree), capture_output=True, text=True, env=env)
+    if git.returncode == 0:
+        return True, "git apply"
+    why = f"git apply: {git.stderr.strip()[:200]}"
+    try:
+        fallback = subprocess.run(["patch", "-p1", "--batch", "--forward", "-i", str(patch)],
+                                  cwd=str(tree), capture_output=True, text=True)
+    except OSError as error:
+        return False, f"{why}; patch: {error}"
+    if fallback.returncode == 0:
+        return True, "patch"
+    return False, f"{why}; patch: {(fallback.stdout + fallback.stderr).strip()[:200]}"
+
+
+def _cleanup(scratch: Path, repo: str | None, tree: Path, result: VerifyResult) -> None:
+    """Remove the scratch tree, and unregister the worktree for a repository run.
+
+    A cleanup failure is reported, never turned into a verification failure: the answer about the
+    patch was already reached, and a stale registration is `git worktree prune`'s to clear.
+    """
+    if repo is not None:
+        removed = subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(tree)],
+                                 capture_output=True, text=True)
+        if removed.returncode != 0:
+            note = (f"cleanup: could not remove the worktree {tree}: "
+                    f"{removed.stderr.strip()[:200]} (run `git -C {repo} worktree prune`)")
+            result.stages.append(note)
+            print(f"ninny verify: {note}", file=sys.stderr)
+    shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _text(value) -> str:
+    """A `TimeoutExpired` carries whatever was read before the kill, as bytes, str or None."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    return value
+
+
+def _write_record(run_dir: Path, result: VerifyResult, timeout: int, output: str) -> None:
+    """`verify.json` and `verify.log` beside the run. Both are rewritten on every verification, so a
+    log from an earlier attempt can never sit next to a verdict it did not produce."""
+    payload = {
+        "verified": result.verified,
+        "exit": result.exit_code,
+        "reasons": result.reasons,
+        "expected_tree_sha256": result.expected_tree_sha256,
+        "rebuilt_tree_sha256": result.rebuilt_tree_sha256,
+        "command": result.command,
+        "command_exit": result.command_exit,
+        "duration_s": result.duration_s,
+        "verified_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "timeout": timeout,
+    }
+    try:
+        (run_dir / "verify.json").write_text(json.dumps(payload, indent=2) + "\n")
+        (run_dir / "verify.log").write_text(output)
+    except OSError as error:
+        print(f"ninny verify: could not write the verification record into {run_dir}: {error}",
+              file=sys.stderr)
