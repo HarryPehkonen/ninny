@@ -19,6 +19,7 @@ safe to run"; isolation (bwrap-wrapped verification) is a later slice.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -58,6 +59,9 @@ class VerifyResult:
     command: str
     command_exit: int | None
     duration_s: float
+    #: sha256 of the `diff.patch` this verification read, so `ninny verdict` can tell a verification of
+    #: this patch from one of a patch that has since been replaced. Empty when there was no patch.
+    patch_sha256: str = ""
     #: One human line per stage that ran, in order. Kept on the result rather than printed here so
     #: the function stays callable from a test without capturing stdout.
     stages: list[str] = field(default_factory=list)
@@ -121,6 +125,7 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
     patch = run_dir / "diff.patch"
     if not patch.is_file():
         stop(EXIT_CANNOT, "no diff.patch")
+    result.patch_sha256 = hashlib.sha256(patch.read_bytes()).hexdigest()
     if not expected:
         stop(EXIT_CANNOT, "record has no handback_tree_sha256")
     result.expected_tree_sha256 = expected
@@ -285,6 +290,7 @@ def _write_record(run_dir: Path, result: VerifyResult, timeout: int, output: str
         "reasons": result.reasons,
         "expected_tree_sha256": result.expected_tree_sha256,
         "rebuilt_tree_sha256": result.rebuilt_tree_sha256,
+        "patch_sha256": result.patch_sha256,
         "command": result.command,
         "command_exit": result.command_exit,
         "duration_s": result.duration_s,

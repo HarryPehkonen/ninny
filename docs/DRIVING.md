@@ -2,7 +2,9 @@
 
 This is the manual for the tool, written so that a clone of this repository and a Python
 interpreter are the whole requirement. If you are an agent being pointed at this file: the
-short version is `doctor`, `verify-task`, `run`, `verdict`, `verify`, and the exit codes are the API.
+short version is `doctor`, `verify-task`, `run`, `verify`, `verdict`, and the exit codes are the API.
+`verify` comes after the run and before the verdict: a `verdict` with no current `verify.json` is
+exit 1, never a pass.
 
 Nothing here needs installing. Ninny imports only the standard library.
 
@@ -44,22 +46,36 @@ python3 -m ninny doctor                        # what this machine can do, and w
 python3 -m ninny verify-task --task tasks/roman   # prove a task grades correctly before spending money
 python3 -m ninny run --task tasks/roman --model <model-id> \
     --sandbox bwrap --bwrap-path "$BWRAP" --steps 40 --name arm1
-python3 -m ninny verdict runs/roman/arm1       # grade the HANDBACK: 0 artifact | 1 unproven | 2 nothing
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree   # grade the ARTIFACT against the oracle
 python3 -m ninny verify runs/roman/arm1        # REBUILD the handback, then run acceptance: 0 verified | 1 failed | 2 cannot verify
+python3 -m ninny verdict runs/roman/arm1       # grade the HANDBACK: 0 artifact | 1 unproven | 2 nothing
 ```
 
+The order matters. `verify` writes `verify.json` beside the run, naming the `diff.patch` it verified by
+its sha256; `verdict` reads it. `verdict` exits 0 only when the record is complete **and** a current
+`verify.json` says the handback reproduces from its starting tree and the acceptance command passed on
+the rebuild. No `verify.json` (`not independently verified`), a failed one (`independent verification
+failed: ...`) or one written for a different `diff.patch` (`verification is stale`) is exit 1 with that
+reason -- an `artifact` the record alone vouches for is `unproven` by construction. The line carries
+`"verified": true|false` and `"verification": "<path to verify.json>"|null`.
+
+`verify` runs the patch's code **on the host, unsandboxed**, as you; it prints `NO SANDBOX` on stderr
+every time. A `verified` means the handback reproduces and passes, not that the patch was safe to run.
+
 `verdict` and `check` are different questions and both work on either door. `verdict` reads the
-run's own record and asks whether the delegate handed back something that can be applied and
-believed. `check` runs the task's oracle against the tree the arm produced. A patch can be
-real -- `verdict` 0 -- and still fail the oracle, or pass the oracle having never run the
-suite it was supposed to test. Run both, and read them together:
+run's own record and its `verify.json`, and asks whether the delegate handed back something that can
+be applied and believed. `check` runs the task's oracle against the tree the arm left in the run
+directory. Because `verdict` 0 requires a passing `verify` -- the acceptance command run on a tree
+rebuilt from the patch -- a 0 already includes an acceptance pass on the rebuild; `check` remains the
+reading of the arm's own `tree/`. Read them together:
 
 | `verdict` | `check` | what it means |
 | --- | --- | --- |
-| 0 `artifact` | 0 `GATE PASSED` | a real patch that the oracle accepts -- the strongest reading available |
-| 0 `artifact` | non-zero | a patch that is evidence of a process, applied to a tree the oracle rejects |
-| 1 `unproven` | 0 | the right artifact from a process the record cannot vouch for (no red, no suite run) |
+| 0 `artifact` (`verified: true`) | 0 `GATE PASSED` | a complete record, a handback that reproduces and passes acceptance -- the strongest reading available |
+| 0 `artifact` (`verified: true`) | non-zero | the rebuild passed but the run's `tree/` does not: the tree was changed after handback, or the oracle is not deterministic. Investigate before applying |
+| 1 `unproven`, `not independently verified` / `stale` | any | run `ninny verify <run>` (again), then `verdict` again |
+| 1 `unproven`, `independent verification failed` | any | the patch does not reproduce the handback, or acceptance failed on the rebuild |
+| 1 `unproven`, a record reason | 0 | the right artifact from a process the record cannot vouch for (no red, no suite run) |
 | 2 `nothing` | any | nothing was handed back |
 
 ## Two doors
@@ -258,7 +274,7 @@ Ninny reads, and a toolchain with no cheap check declares none.
 `check --repo <path> --test-cmd "<cmd>" --tree <tree>` re-runs the command the run was graded on, in the
 tree it left behind, and reports the same contract: `GATE PASSED`, `GATE FAILED`, or `NOTHING OBSERVED`
 with exit 2. It and `verify` are the independent validations a repository artifact gets -- `verdict`
-grades the handback, and the acceptance evidence is otherwise whatever the harness recorded about itself.
+grades the handback, and its 0 requires a current, passing `verify.json`.
 
 ## `verify` rebuilds the handback
 
@@ -278,7 +294,9 @@ repository run's `test_cmd`, capped by `--timeout` (600 s). Scratch goes under
 It prints one line per stage, a summary line, and a final JSON line
 (`verified`, `exit`, `rebuilt_tree_sha256`, `reasons`). **The acceptance command runs on the host, as
 you, with no sandbox**, and executes model-authored code; `verify` says `NO SANDBOX` on stderr each
-time. `verdict` does not read `verify.json` yet, so an `artifact` is still not gated on it.
+time. `verify.json` records the sha256 of the `diff.patch` it verified (`patch_sha256`); `verdict` reads
+it and exits 0 only when it says `verified: true` for the patch beside it now. A missing, failed or stale
+verification is exit 1, never a pass -- so run `verify` after the run and before the `verdict`.
 
 ## Reproducing a number
 

@@ -52,13 +52,19 @@ python3 -m ninny run --task tasks/roman --model deepseek/deepseek-v4.1-flash \
     # A SCORED run uses bwrap: --sandbox none leaves the oracle readable and the number
     # unattributable (Sandbox.hides -> None when there is no sandbox to ask).
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree
-python3 -m ninny verdict runs/roman/arm1    # the handback, from the record: 0 artifact | 1 unproven | 2 nothing
 python3 -m ninny verify runs/roman/arm1     # rebuild it from the starting tree + diff.patch, compare the hash
     # with the record's handback_tree_sha256, run the acceptance command on the rebuild:
-    # 0 verified | 1 failed | 2 cannot verify. Writes verify.json + verify.log beside the run.
+    # 0 verified | 1 failed | 2 cannot verify. Writes verify.json (with the patch's sha256) + verify.log.
     # NO SANDBOX: the acceptance command runs the model's patch on the host, as you.
-    # `artifact` is NOT yet gated on it (that is Slice 2): read both.
+python3 -m ninny verdict runs/roman/arm1    # the handback: 0 artifact | 1 unproven | 2 nothing
 ```
+
+The order is `run`, then `verify`, then `verdict`. `verdict` exits 0 only when the record is complete
+**and** a current `verify.json` says the handback reproduces and the acceptance command passed. An
+`artifact` without a current `verify.json` is `unproven` by construction: no `verify.json` reads
+`not independently verified`, a failed one `independent verification failed: ...`, and one written for a
+different `diff.patch` `verification is stale` -- all exit 1, never a pass. Route on the exit code and on
+`"verified"` in the JSON line.
 
 Every run leaves FOUR things, and a reported result names them: `trajectory.json/.md`
 (the record), `diff.patch` (what changed, against the starting tree), `oracle.log`
@@ -162,6 +168,7 @@ ninny run --repo ~/src/myrepo \
     --prompt "add a --json flag to the report command" \
     --test-cmd "bash scripts/gate.sh --tier fast" \
     --sandbox bwrap --bwrap-path "$BWRAP" --name myrepo-1
+ninny verify runs/myrepo/myrepo-1       # rebuild at base_sha + diff.patch, run --test-cmd there (NO SANDBOX)
 ninny verdict runs/myrepo/myrepo-1      # 0 artifact | 1 unproven, with reasons | 2 nothing back
 ```
 
@@ -218,7 +225,8 @@ brief naming its first file and first test       8 and 6 writes, BOTH SUBMITTED 
     (the same, on a repository we own)
 ```
 
-Both of the last pair came back graded `artifact` by `ninny verdict`, at half the cost of the runs that
+Both of the last pair came back graded `artifact` by `ninny verdict` (on the record alone: `verdict` did
+not yet require `verify.json`), at half the cost of the runs that
 failed -- and one of them never received a budget note, because it had already written a failing test before
 the note fires. **The brief, not the notes, is what makes a repository run produce a handback.** A brief that
 orders reconnaissance ("read these before writing anything") instead of naming an entry point spends the whole

@@ -17,6 +17,7 @@ checking the *task*, deliberately, before any money is spent on it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -376,6 +377,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.repo:
         print(f"next, BY HAND: ninny check --repo {task.root} --test-cmd "
               f"{shlex.quote(args.test_cmd or '')} --tree {workdir}")
+        print(f"next, BY HAND: ninny verify {run_dir}")
         print(f"next, BY HAND: ninny verdict {run_dir}")
     else:
         print(f"next, BY HAND: ninny check --task {task.root} --tree {workdir}")
@@ -558,30 +560,49 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_verdict(args: argparse.Namespace) -> int:
     """Say whether a run's handback is evidence, in one line, and exit with the answer.
 
-    The exit code is the API: 0 artifact present, 1 handed back unproven (`reasons` says how),
-    2 nothing was handed back. A caller applies the patch on 0 and can say why; a caller that
-    refuses on 1 routes on `reasons`; a caller that sees 2 knows no delegate opinion is being
-    graded at all.
+    The exit code is the API: 0 artifact present AND independently verified by a current
+    `verify.json`, 1 handed back unproven (`reasons` says how -- including "never verified" and
+    "verification is stale"), 2 nothing was handed back. A caller applies the patch on 0 and can
+    say why; a caller that refuses on 1 routes on `reasons`; a caller that sees 2 knows no
+    delegate opinion is being graded at all.
     """
     where = Path(args.run).expanduser()
     run_dir = where if where.is_dir() else where.parent
     record = where / "result.json" if where.is_dir() else where
     if not record.is_file():
         print(json.dumps({"verdict": "no-handback", "exit": verdict.EXIT_NO_HANDBACK,
-                          "run": str(where), "reasons": [f"no result.json at {where}"]},
+                          "run": str(where), "reasons": [f"no result.json at {where}"],
+                          "verified": False, "verification": None},
                          sort_keys=True))
         return verdict.EXIT_NO_HANDBACK
     try:
         result = json.loads(record.read_text())
     except (OSError, json.JSONDecodeError) as error:
         print(json.dumps({"verdict": "no-handback", "exit": verdict.EXIT_NO_HANDBACK,
-                          "run": str(run_dir), "reasons": [f"unreadable record: {error}"]},
+                          "run": str(run_dir), "reasons": [f"unreadable record: {error}"],
+                          "verified": False, "verification": None},
                          sort_keys=True))
         return verdict.EXIT_NO_HANDBACK
     code, line = verdict.verdict_of(result)
-    line["run"] = str(run_dir)
+
+    # The files are read here so `with_verification` stays a pure function of what it is handed.
     patch = run_dir / "diff.patch"
+    patch_sha256 = hashlib.sha256(patch.read_bytes()).hexdigest() if patch.is_file() else ""
+    verify_json = run_dir / "verify.json"
+    verification = None
+    if verify_json.is_file():
+        try:
+            verification = json.loads(verify_json.read_text())
+        except (OSError, json.JSONDecodeError) as error:
+            verification = {"verified": False, "reasons": [f"unreadable verify.json: {error}"]}
+        if not isinstance(verification, dict):
+            verification = {"verified": False,
+                            "reasons": ["unreadable verify.json: not a JSON object"]}
+    code, line = verdict.with_verification(code, line, verification, patch_sha256)
+
+    line["run"] = str(run_dir)
     line["patch"] = str(patch) if patch.is_file() else None
+    line["verification"] = str(verify_json) if verify_json.is_file() else None
     print(json.dumps(line, sort_keys=True))
     return code
 

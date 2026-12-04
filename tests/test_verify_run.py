@@ -7,6 +7,7 @@ model. The patches are produced by the same functions a run uses (`write_diff`, 
 would prove nothing about the ones it will be pointed at.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -95,6 +96,9 @@ class VerifyATaskRun(unittest.TestCase):
         for key in ("reasons", "expected_tree_sha256", "rebuilt_tree_sha256", "command",
                     "command_exit", "duration_s", "verified_at", "timeout"):
             self.assertIn(key, record)
+        self.assertEqual(record["patch_sha256"],
+                         hashlib.sha256((run_dir / "diff.patch").read_bytes()).hexdigest(),
+                         "the record names the patch it verified, so a later swap reads as stale")
         self.assertTrue((run_dir / "verify.log").is_file())
 
     def test_a_patch_that_does_not_reproduce_the_handback_fails_and_runs_nothing(self):

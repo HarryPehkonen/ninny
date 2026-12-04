@@ -4,10 +4,20 @@
 meaningful to somebody -- but a caller that wants to know "may I apply this patch?" had to know
 which five to AND together, and `ninny run` printed prose. The exit code is the API:
 
-    0  artifact present       submitted, red before the first source write, the suite handed back
-                              is the suite that went red, green observed after the last write
-    1  handed back, unproven  submitted, but at least one of those is false; `reasons` names them
+    0  artifact present       the record is complete -- submitted, red before the first source
+                              write, the suite handed back is the suite that went red, green
+                              observed after the last write -- AND a current `verify.json` says
+                              the handback reproduces from its starting tree and the acceptance
+                              command passed on the rebuild
+    1  handed back, unproven  submitted, but at least one of those is false, or the handback was
+                              never independently verified, or that verification failed or is
+                              stale (it verified a different `diff.patch`); `reasons` names which
     2  did not hand back      nothing to grade (StepLimit, wall clock, repeated format errors)
+
+The judgement comes in two pure steps. `verdict_of(result)` reads the record alone; an `artifact`
+from it is the record's word. `with_verification(...)` then holds that word to `ninny verify`'s
+answer: an `artifact` without a matching, passing `verify.json` is `unproven` by construction.
+Neither step reads a file -- `cmd_verdict` does that and hands both of them dicts.
 
 Three rules, each with a test on it.
 
@@ -29,8 +39,9 @@ different conversations.
 
 **The line is deterministic**, so it can be diffed, replayed and compared across runs.
 
-The judgement is a pure function of a dict a record already contains: nothing here decides
-anything the harness did not observe, and nothing here re-runs a test.
+The judgement is a pure function of the record, the verification record and the patch's hash:
+nothing here decides anything the harness or `ninny verify` did not observe, and nothing here
+re-runs a test.
 """
 
 EXIT_ARTIFACT = 0
@@ -106,6 +117,38 @@ def verdict_of(result: dict) -> tuple[int, dict]:
     if reasons:
         return _answer(line, EXIT_UNPROVEN, "unproven", reasons)
     return _answer(line, EXIT_ARTIFACT, "artifact", [])
+
+
+def with_verification(code: int, line: dict, verification: dict | None,
+                      patch_sha256: str) -> tuple[int, dict]:
+    """A record-only `artifact` becomes `unproven` unless a matching verify.json says otherwise.
+
+    `verification` is the parsed `verify.json` (None when there is none) and `patch_sha256` the hash
+    of the `diff.patch` beside it now ("" when there is none). Nothing is read from disk here: the
+    caller passes both, so the same inputs always give the same answer. Returns a new line; the one
+    passed in is not modified.
+    """
+    line = dict(line)
+    if code != EXIT_ARTIFACT:
+        line["verified"] = False
+        return code, line
+    line["verified"] = False
+    if verification is None:
+        return _answer(line, EXIT_UNPROVEN, "unproven",
+                       ["not independently verified: run `ninny verify <run>` first"])
+    if verification.get("verified") is not True:
+        why = verification.get("reasons") or ["no reason recorded"]
+        return _answer(line, EXIT_UNPROVEN, "unproven",
+                       ["independent verification failed: " + "; ".join(str(r) for r in why)])
+    if "patch_sha256" not in verification:
+        return _answer(line, EXIT_UNPROVEN, "unproven",
+                       ["verification is stale: verify.json predates patch hashing; "
+                        "re-run `ninny verify`"])
+    if verification.get("patch_sha256") != patch_sha256:
+        return _answer(line, EXIT_UNPROVEN, "unproven",
+                       ["verification is stale: diff.patch changed since it was verified"])
+    line["verified"] = True
+    return code, line
 
 
 def _answer(line: dict, code: int, name: str, reasons: list[str]) -> tuple[int, dict]:

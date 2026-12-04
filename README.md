@@ -17,20 +17,25 @@ Ninny is small on purpose: five actions, one loop, no dependencies, and a record
 check by hand.
 
 Most delegates hand back a diff and a sentence -- *implemented, tests pass*. Ninny hands back a
-record, and a verdict a caller can gate on. A run whose tests went red before the source changed
-prints this (paths shortened; the record holds absolute ones):
+record, and a verdict a caller can gate on. A run whose tests went red before the source changed,
+once `ninny verify` has rebuilt its handback and passed the acceptance command on it, prints this
+(fields trimmed):
 
 ```console
-$ python3 -m ninny verdict runs/dogfood-stamp/ab-editfile2-1
-{"bypass_detected": [], "exit": 0, "exit_status": "Submitted", "first_src_step": 15,
- "green_after_last_write": true, "order": "red-first", "red_step": 14, "steps": 28,
- "suite_frozen_since_red": true, "verdict": "artifact", "reasons": []}
+$ python3 -m ninny verify runs/roman/dogfood-verify-1 >/dev/null 2>&1
+$ python3 -m ninny verdict runs/roman/dogfood-verify-1
+{"bypass_detected": [], "exit": 0, "exit_status": "Submitted", "first_src_step": 5,
+ "green_after_last_write": true, "order": "red-first", "reasons": [], "red_step": 4, "steps": 12,
+ "suite_frozen_since_red": true, "verdict": "artifact",
+ "verification": "runs/roman/dogfood-verify-1/verify.json", "verified": true}
 ```
 
 A run whose first failing test came after the source changed prints exit 1, and `reasons` names
-the order it saw. **0** artifact present -- **1** handed back, unproven -- **2** nothing was handed
-back at all. Prose is not part of that contract. The idea in one line: *a delegate whose handback
-is evidence.*
+the order it saw. **0** artifact present: the record is complete **and** a current `verify.json`
+(written by `ninny verify`) says the handback reproduces from its starting tree and the acceptance
+command passed -- **1** handed back, unproven, including never verified or verified against a
+different `diff.patch` -- **2** nothing was handed back at all. Prose is not part of that
+contract. The idea in one line: *a delegate whose handback is evidence.*
 
 ## What Ninny does with a run
 
@@ -154,16 +159,18 @@ python3 -m ninny run --task tasks/roman --model <model-id> --provider local
 # 3. judge it YOURSELF. The harness never grades its own subject.
 python3 -m ninny check --task tasks/roman --tree runs/roman/<arm>/tree
 
-# 4. and ask whether the handback is evidence at all: 0 artifact, 1 unproven, 2 nothing back
-python3 -m ninny verdict runs/roman/<arm>
-
-# 5. rebuild the handback from the starting tree and run the acceptance command on the rebuild:
+# 4. rebuild the handback from the starting tree and run the acceptance command on the rebuild:
 #    0 verified, 1 failed, 2 cannot verify. It runs the patch's code ON THE HOST, unsandboxed.
 python3 -m ninny verify runs/roman/<arm>
+
+# 5. and ask whether the handback is evidence at all: 0 artifact, 1 unproven, 2 nothing back.
+#    0 requires step 4's verify.json, for this diff.patch; without it the answer is 1.
+python3 -m ninny verdict runs/roman/<arm>
 ```
 
-Step 2 prints a record; step 3 is the artifact's verdict and step 4 the handback's, and both are
-pay for it. `--provider` may be omitted: it defaults to `local`, whose endpoint
+Step 2 prints a record; step 3 is the artifact's verdict and step 5 the handback's. `verify` comes
+after the run and before the `verdict`, because the verdict reads what it wrote. `--provider` may be
+omitted: it defaults to `local`, whose endpoint
 `python3 -m ninny doctor` prints. The summary line has this shape; every number in it comes from
 the record, and the record is read after the process exits:
 
@@ -201,7 +208,8 @@ a sixth, and `verify` two more:
 - `tree/` — the arm's working copy, left in place so the patch can be applied and the work read
 - `oracle.log` — written by `check`, **beside the tree it graded**, so a graded arm keeps its
   evidence; absent until you run `check`
-- `verify.json` / `verify.log` — written by `verify` (below); absent until you run it
+- `verify.json` / `verify.log` — written by `verify` (below); absent until you run it, and
+  `verdict` cannot exit 0 without a current `verify.json`
 - and, outside the run directory, a **transcript in the state directory** and one line in an
   index over every invocation
 
@@ -227,6 +235,7 @@ A verdict reads the run's own record. `ninny verify <run>` checks the handback w
   that does not reproduce the tree that came back fails here, and the acceptance command is not run.
 - **What is run.** The acceptance command, on the rebuilt tree: the task's oracle (staged beside the
   tree, as `check` does it), or a repository run's `test_cmd`. `--timeout` caps it (600 s by default).
+- **What is recorded.** `verify.json` names the patch it verified by its sha256 (`patch_sha256`).
 - **The exit code.** `0` verified; `1` verification ran and failed (the patch does not apply, the
   hash does not match, or the acceptance command did not exit 0); `2` it could not be run at all (no
   `trajectory.json`, no `diff.patch`, a record without `handback_tree_sha256`, a base commit that is
@@ -239,15 +248,21 @@ verified: patch applies, tree hash matches, acceptance exit 0
 {"verified": true, "exit": 0, "rebuilt_tree_sha256": "<hash>", "reasons": []}
 ```
 
-`verify.json` (the result, both hashes, the command and its exit, the duration, the timeout) and
-`verify.log` (the command's output, both streams, as captured) are written beside the run. Scratch
+`verify.json` (the result, both tree hashes, the patch's hash, the command and its exit, the duration,
+the timeout) and `verify.log` (the command's output, both streams, as captured) are written beside the
+run. Scratch
 lives under `$TMPDIR/ninny-verify/<run-name>` (or `--out`, which may not be inside the run) and is
 removed afterwards, the repository worktree included.
 
 **There is no sandbox here.** A model-authored patch is untrusted code and the acceptance command
 executes it, on this host, as you. `verify` prints `NO SANDBOX` on stderr every time it runs one.
 A `verified` means the handback reproduces and passes; it does not mean the patch was safe to run.
-`verdict` does not consult `verify.json` yet: an `artifact` is still the record's word alone.
+
+`verdict` reads `verify.json` and exits 0 only when it says `verified: true` and its `patch_sha256`
+matches the `diff.patch` beside it now. Run `verify` after the run and before the `verdict`. A missing
+verification (`not independently verified`), a failed one (`independent verification failed: ...`)
+or a stale one (`verification is stale: diff.patch changed since it was verified`) is exit 1, never a
+pass. The verdict line carries `"verified": true|false` and `"verification": "<path>"|null`.
 
 ### The log, and the index
 
