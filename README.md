@@ -160,7 +160,8 @@ python3 -m ninny run --task tasks/roman --model <model-id> --provider local
 python3 -m ninny check --task tasks/roman --tree runs/roman/<arm>/tree
 
 # 4. rebuild the handback from the starting tree and run the acceptance command on the rebuild:
-#    0 verified, 1 failed, 2 cannot verify. It runs the patch's code ON THE HOST, unsandboxed.
+#    0 verified, 1 failed, 2 cannot verify. It runs the patch's code inside bubblewrap when
+#    a bwrap is found; --sandbox none runs it ON THE HOST, as you, and says NO SANDBOX.
 python3 -m ninny verify runs/roman/<arm>
 
 # 5. and ask whether the handback is evidence at all: 0 artifact, 1 unproven, 2 nothing back.
@@ -235,11 +236,16 @@ A verdict reads the run's own record. `ninny verify <run>` checks the handback w
   that does not reproduce the tree that came back fails here, and the acceptance command is not run.
 - **What is run.** The acceptance command, on the rebuilt tree: the task's oracle (staged beside the
   tree, as `check` does it), or a repository run's `test_cmd`. `--timeout` caps it (600 s by default).
-- **What is recorded.** `verify.json` names the patch it verified by its sha256 (`patch_sha256`).
+- **Where it runs.** `--sandbox auto` (the default) runs it inside bubblewrap when a bwrap binary is
+  found, otherwise on the host; `--sandbox bwrap` insists (exit 2, nothing run, when there is none);
+  `--sandbox none` is the explicit host fallback. `--bwrap-path` points at a binary off `PATH`.
+- **What is recorded.** `verify.json` names the patch it verified by its sha256 (`patch_sha256`), and
+  which sandbox the command ran in (`"sandbox": "bwrap"` or `"none"`).
 - **The exit code.** `0` verified; `1` verification ran and failed (the patch does not apply, the
   hash does not match, or the acceptance command did not exit 0); `2` it could not be run at all (no
   `trajectory.json`, no `diff.patch`, a record without `handback_tree_sha256`, a base commit that is
-  gone, a task with no `oracle_cmd`). A 2 says nothing about the work.
+  gone, a task with no `oracle_cmd`, a requested bwrap that is missing or will not start). A 2 says
+  nothing about the work.
 
 Each stage prints one line, then a summary line and one JSON line:
 
@@ -249,14 +255,19 @@ verified: patch applies, tree hash matches, acceptance exit 0
 ```
 
 `verify.json` (the result, both tree hashes, the patch's hash, the command and its exit, the duration,
-the timeout) and `verify.log` (the command's output, both streams, as captured) are written beside the
+the timeout, the sandbox) and `verify.log` (the command's output, both streams, as captured) are written beside the
 run. Scratch
 lives under `$TMPDIR/ninny-verify/<run-name>` (or `--out`, which may not be inside the run) and is
 removed afterwards, the repository worktree included.
 
-**There is no sandbox here.** A model-authored patch is untrusted code and the acceptance command
-executes it, on this host, as you. `verify` prints `NO SANDBOX` on stderr every time it runs one.
-A `verified` means the handback reproduces and passes; it does not mean the patch was safe to run.
+**A model-authored patch is untrusted code, and the acceptance command executes it.** Under bwrap it
+runs with no network, `/usr` and `/etc` read-only, the staged tree writable, and nothing else of the
+machine visible but the task's declared `sandbox_binds` (for a repository run, the repository,
+read-only, so the worktree's `.git` resolves); `verify` prints `sandbox: bubblewrap` as a stage. That
+limits what the command can see and write; it does not make the patch safe. Under `--sandbox none`
+(or `auto` with no bwrap found) it runs on this host, as you, with your network, and `verify` prints
+`NO SANDBOX` on stderr every time. Either way, a `verified` means the handback reproduces and passes;
+it does not mean the patch was safe to run.
 
 `verdict` reads `verify.json` and exits 0 only when it says `verified: true` and its `patch_sha256`
 matches the `diff.patch` beside it now. Run `verify` after the run and before the `verdict`. A missing

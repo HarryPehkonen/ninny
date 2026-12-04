@@ -55,7 +55,10 @@ python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree
 python3 -m ninny verify runs/roman/arm1     # rebuild it from the starting tree + diff.patch, compare the hash
     # with the record's handback_tree_sha256, run the acceptance command on the rebuild:
     # 0 verified | 1 failed | 2 cannot verify. Writes verify.json (with the patch's sha256) + verify.log.
-    # NO SANDBOX: the acceptance command runs the model's patch on the host, as you.
+    # Runs the acceptance command inside bubblewrap when a bwrap is found (--sandbox auto);
+    # --sandbox none runs the model's patch on the host, as you, and prints NO SANDBOX.
+    # verify.json records which ("sandbox": "bwrap"|"none"). bwrap limits what the command
+    # can see and write; it does not make the patch safe.
 python3 -m ninny verdict runs/roman/arm1    # the handback: 0 artifact | 1 unproven | 2 nothing
 ```
 
@@ -168,7 +171,7 @@ ninny run --repo ~/src/myrepo \
     --prompt "add a --json flag to the report command" \
     --test-cmd "bash scripts/gate.sh --tier fast" \
     --sandbox bwrap --bwrap-path "$BWRAP" --name myrepo-1
-ninny verify runs/myrepo/myrepo-1       # rebuild at base_sha + diff.patch, run --test-cmd there (NO SANDBOX)
+ninny verify runs/myrepo/myrepo-1       # rebuild at base_sha + diff.patch, run --test-cmd there (bwrap if found)
 ninny verdict runs/myrepo/myrepo-1      # 0 artifact | 1 unproven, with reasons | 2 nothing back
 ```
 

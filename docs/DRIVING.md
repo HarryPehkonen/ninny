@@ -59,8 +59,11 @@ failed: ...`) or one written for a different `diff.patch` (`verification is stal
 reason -- an `artifact` the record alone vouches for is `unproven` by construction. The line carries
 `"verified": true|false` and `"verification": "<path to verify.json>"|null`.
 
-`verify` runs the patch's code **on the host, unsandboxed**, as you; it prints `NO SANDBOX` on stderr
-every time. A `verified` means the handback reproduces and passes, not that the patch was safe to run.
+`verify` runs the patch's code inside bubblewrap when a bwrap binary is found (`--sandbox auto`, the
+default); `--sandbox none` is the explicit host fallback, runs it as you, and prints `NO SANDBOX` on
+stderr every time. `verify.json` records which one ran. bwrap limits what the command can see and
+write; it does not make the patch safe. A `verified` means the handback reproduces and passes, not that
+the patch was safe to run.
 
 `verdict` and `check` are different questions and both work on either door. `verdict` reads the
 run's own record and its `verify.json`, and asks whether the delegate handed back something that can
@@ -186,7 +189,8 @@ Everything is under `runs/<subject>/<arm>/`:
   run is still going.
 - `oracle.log` -- written by `check`, beside the tree it graded.
 - `verify.json` -- written by `verify`: `verified`, `exit`, `reasons`, `expected_tree_sha256` (from the
-  record), `rebuilt_tree_sha256`, `command`, `command_exit`, `duration_s`, `verified_at`, `timeout`.
+  record), `rebuilt_tree_sha256`, `patch_sha256`, `command`, `command_exit`, `duration_s`,
+  `verified_at`, `timeout`, `sandbox` (`"bwrap"` or `"none"`: where the acceptance command ran).
   Rewritten on every verification, together with
 - `verify.log` -- the acceptance command's output, both streams, exactly as captured; empty when no
   command ran (the patch did not apply, or the hashes did not match).
@@ -288,13 +292,19 @@ repository run's `test_cmd`, capped by `--timeout` (600 s). Scratch goes under
 0  verified: the patch applies, the hashes match, the acceptance command exited 0
 1  verification ran and failed: the patch does not apply, the hashes differ, or acceptance was non-zero
 2  cannot verify: no trajectory.json or diff.patch, no handback_tree_sha256, the base commit is gone,
-   or the task declares no oracle_cmd -- nothing was learned about the work
+   the task declares no oracle_cmd, or a requested bwrap is missing or will not start -- nothing was
+   learned about the work
 ```
 
 It prints one line per stage, a summary line, and a final JSON line
-(`verified`, `exit`, `rebuilt_tree_sha256`, `reasons`). **The acceptance command runs on the host, as
-you, with no sandbox**, and executes model-authored code; `verify` says `NO SANDBOX` on stderr each
-time. `verify.json` records the sha256 of the `diff.patch` it verified (`patch_sha256`); `verdict` reads
+(`verified`, `exit`, `rebuilt_tree_sha256`, `reasons`). The acceptance command executes model-authored
+code. `--sandbox auto` (the default) runs it inside bubblewrap when a bwrap binary is found -- no
+network, the task's `sandbox_binds` (or, for a repository run, the repository) read-only, the staged
+tree writable -- and prints a `sandbox: bubblewrap` stage; `--sandbox bwrap` refuses with exit 2,
+running nothing, when there is no binary (`--bwrap-path` names one off `PATH`). `--sandbox none`, or
+`auto` with no bwrap, runs it **on the host, as you**, and `verify` says `NO SANDBOX` on stderr each
+time. bwrap limits what the command can see and write; it does not make the patch safe. `verify.json`
+records `"sandbox": "bwrap"|"none"` and the sha256 of the `diff.patch` it verified (`patch_sha256`); `verdict` reads
 it and exits 0 only when it says `verified: true` for the patch beside it now. A missing, failed or stale
 verification is exit 1, never a pass -- so run `verify` after the run and before the `verdict`.
 

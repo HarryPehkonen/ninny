@@ -3,7 +3,7 @@
     ninny run         [--task TASK] --model MODEL [options]  one model, one task
     ninny check       [--task TASK] --tree TREE              run the oracle, outside the tree
     ninny verify-task [--task TASK] [--fixed TREE]           prove the task grades correctly
-    ninny verify      RUN [--timeout N] [--out PATH]         rebuild a handback, run its acceptance
+    ninny verify      RUN [--sandbox auto|none|bwrap]        rebuild a handback, run its acceptance
     ninny doctor                                             what this machine can do
 
 `--task` defaults to `./.ninny`, so a project that keeps its fixtures there needs no flag.
@@ -449,12 +449,25 @@ def _live_oracle_log(tree: Path, work: Path, output: str) -> Path:
     return work / "oracle.log"
 
 
-def _run_oracle(task, work: Path, timeout: float | None = None) -> tuple[int, str]:
+def _run_oracle(task, work: Path, timeout: float | None = None,
+                sandbox=None) -> tuple[int, str]:
     """Run the oracle in a staged directory. `timeout` raises `subprocess.TimeoutExpired`.
 
     `check` and `verify-task` run uncapped, as they always have; `ninny verify` passes its
     `--timeout`, because there the command is replaying model-authored code and a hang must end.
+
+    With a `sandbox` (a `ninny.sandbox.Sandbox`), the oracle runs through `sandbox.run`, which owns
+    the child environment -- so NINNY_TREE and NINNY_ORACLE are exported in the command string
+    itself. Exported, not prefixed: `NINNY_TREE=x cmd "$NINNY_TREE"` expands the argument before
+    the assignment takes effect, and a prefix reaches only the first command of a list.
     """
+    if sandbox is not None:
+        command = (f"export NINNY_TREE={shlex.quote(str(work / 'tree'))} "
+                   f"NINNY_ORACLE={shlex.quote(str(work / 'oracle'))}\n{task.oracle_cmd}")
+        completed = sandbox.run(command, work, timeout)
+        output = (completed.stdout or "") + (completed.stderr or "")
+        (work / "oracle.log").write_text(output)
+        return completed.returncode, output
     env = dict(os.environ)
     env["NINNY_TREE"] = str(work / "tree")
     env["NINNY_ORACLE"] = str(work / "oracle")
@@ -613,14 +626,16 @@ def cmd_verify_run(args: argparse.Namespace) -> int:
 
     Not `verify-task`: that one proves a TASK grades correctly; this one replays a RUN. The exit
     code is the API -- 0 verified, 1 verification ran and failed, 2 it could not be run -- and the
-    last line is JSON for a caller that routes on it. The acceptance command runs on the host with
-    no sandbox; `ninny.verify` says so on stderr before it starts one.
+    last line is JSON for a caller that routes on it. The acceptance command runs inside bubblewrap
+    when one is found (`--sandbox auto`, the default) and on the host with `--sandbox none`, which
+    `ninny.verify` says out loud on stderr before it starts one.
     """
     from .verify import EXIT_FAILED, EXIT_VERIFIED, verify_run
 
     run_dir = Path(args.run).expanduser()
     out = Path(args.out).expanduser() if args.out else None
-    result = verify_run(run_dir, timeout=args.timeout, out=out)
+    result = verify_run(run_dir, timeout=args.timeout, out=out,
+                        sandbox=args.sandbox, bwrap_path=args.bwrap_path)
     for line in result.stages:
         print(line)
     if result.exit_code == EXIT_VERIFIED:
@@ -1033,12 +1048,17 @@ def build_parser() -> argparse.ArgumentParser:
     verify_run_parser = sub.add_parser(
         "verify",
         help="rebuild a run's handback from its starting tree and run the acceptance command "
-             "(on the host, NO SANDBOX): 0 verified, 1 failed, 2 cannot verify")
+             "(inside bubblewrap when available): 0 verified, 1 failed, 2 cannot verify")
     verify_run_parser.add_argument("run", help="a run directory: trajectory.json, diff.patch, tree/")
     verify_run_parser.add_argument("--timeout", type=int, default=600,
                                    help="seconds for the acceptance command (default 600)")
     verify_run_parser.add_argument("--out", help="scratch root, outside the run directory "
                                                  "(default: $TMPDIR/ninny-verify/<run-name>)")
+    verify_run_parser.add_argument(
+        "--sandbox", choices=["auto", "none", "bwrap"], default="auto",
+        help="where the acceptance command runs: auto (default) is bwrap when a binary is found, "
+             "otherwise none; none runs it on the host as you and prints NO SANDBOX")
+    verify_run_parser.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")
     verify_run_parser.set_defaults(func=cmd_verify_run)
 
     verify = sub.add_parser(

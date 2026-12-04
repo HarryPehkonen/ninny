@@ -79,6 +79,7 @@ class VerifyATaskRun(unittest.TestCase):
         self.scratch = self.root / "scratch"
 
     def verify(self, run_dir: Path, **kwargs):
+        kwargs.setdefault("sandbox", "none")  # the suite must not depend on bwrap being installed
         result, _, err = quietly(verify_run, run_dir, out=self.scratch, **kwargs)
         return result, err
 
@@ -173,7 +174,8 @@ class VerifyATaskRun(unittest.TestCase):
 
     def test_scratch_inside_the_run_directory_is_refused(self):
         run_dir = a_run(self.root, a_task(self.root))
-        result, _, _ = quietly(verify_run, run_dir, out=run_dir / "scratch")
+        result, _, _ = quietly(verify_run, run_dir, out=run_dir / "scratch",
+                               sandbox="none")
         self.assertEqual(result.exit_code, EXIT_CANNOT)
         self.assertIn("inside the run directory", "; ".join(result.reasons))
         self.assertFalse((run_dir / "scratch").exists())
@@ -228,7 +230,8 @@ class VerifyARepositoryRun(unittest.TestCase):
     def test_a_good_repository_patch_verifies_and_leaves_no_worktree_behind(self):
         run_dir = self.a_repo_run("grep -q changed app.py")
         before = self.worktrees()
-        result, _, err = quietly(verify_run, run_dir, out=self.root / "scratch")
+        result, _, err = quietly(verify_run, run_dir, out=self.root / "scratch",
+                                 sandbox="none")
         self.assertEqual(result.exit_code, EXIT_VERIFIED, result.reasons)
         self.assertEqual(result.command_exit, 0)
         self.assertIn("NO SANDBOX", err)
@@ -236,7 +239,8 @@ class VerifyARepositoryRun(unittest.TestCase):
 
     def test_a_failing_test_command_fails(self):
         run_dir = self.a_repo_run("exit 1")
-        result, _, _ = quietly(verify_run, run_dir, out=self.root / "scratch")
+        result, _, _ = quietly(verify_run, run_dir, out=self.root / "scratch",
+                               sandbox="none")
         self.assertEqual(result.exit_code, EXIT_FAILED)
         self.assertEqual(result.command_exit, 1)
 
@@ -250,7 +254,8 @@ class VerifyARepositoryRun(unittest.TestCase):
             with self.subTest(name):
                 record["run"].update(task_root=task_root, base_sha=base)
                 (run_dir / "trajectory.json").write_text(json.dumps(record))
-                result, _, _ = quietly(verify_run, run_dir, out=self.root / "scratch")
+                result, _, _ = quietly(verify_run, run_dir, out=self.root / "scratch",
+                                       sandbox="none")
                 self.assertEqual(result.exit_code, EXIT_CANNOT)
                 self.assertIn("base commit unavailable", "; ".join(result.reasons))
 
@@ -280,7 +285,7 @@ class TheCommandOnARealRecord(unittest.TestCase):
                   "--model", "stub/model", "--sandbox", "none", "--steps", "2",
                   "--out", str(self.root / "runs"), "--name", "arm")
         code, out = self.main("verify", str(self.root / "runs" / "myapp" / "arm"),
-                              "--out", str(self.root / "scratch"))
+                              "--out", str(self.root / "scratch"), "--sandbox", "none")
         self.assertEqual(code, 0, out)
         self.assertIn("verified: patch applies, tree hash matches, acceptance exit 0", out)
         last = json.loads(out.strip().splitlines()[-1])
@@ -293,7 +298,7 @@ class TheCommandOnARealRecord(unittest.TestCase):
                   "--sandbox", "none", "--steps", "2", "--out", str(self.root / "runs"),
                   "--name", "arm")
         code, out = self.main("verify", str(self.root / "runs" / "roman" / "arm"),
-                              "--out", str(self.root / "scratch"))
+                              "--out", str(self.root / "scratch"), "--sandbox", "none")
         self.assertEqual(code, 1, out)
         self.assertIn("tree: rebuilt", out)
         self.assertIn("matches the handback", out)

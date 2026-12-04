@@ -11,10 +11,15 @@ The exit code is the API, as everywhere else: 0 verified, 1 verification ran and
 be run at all. A 2 is never a failing patch -- a missing record or a vanished base commit says nothing
 about the work.
 
-SECURITY: a model-authored patch is untrusted code, and the acceptance command executes it. This slice
-runs that command ON THE HOST, as the invoking user, with the user's environment and network -- there is
-no sandbox. It says so on stderr every time it runs one. Do not read a `verified` as "this patch was
-safe to run"; isolation (bwrap-wrapped verification) is a later slice.
+SECURITY: a model-authored patch is untrusted code, and the acceptance command executes it. By default
+(`sandbox="auto"`) that command runs inside bubblewrap when a bwrap binary is found: the same wrapper
+`ninny run` uses, with no network, `/usr` and `/etc` read-only, the staged tree read-write, and only the
+task's declared binds (or, for a repository run, the repository read-only) beside them. That limits
+what the command can see and write; it does not make the patch safe, and it hides nothing from the
+kernel. With `sandbox="none"` -- chosen, or the fallback when no bwrap is found -- the command runs ON
+THE HOST, as the invoking user, and a `NO SANDBOX` warning goes to stderr every time. `verify.json`
+records which one ran. Either way, `verified` means "the patch rebuilds the handback and the acceptance
+command passed on it", never "this patch was safe to run".
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from pathlib import Path
 from ninny.artifacts import tree_digest
 from ninny.cli import _run_oracle, _stage
 from ninny.config import ConfigError, load_task
+from ninny.sandbox import SandboxError, build_sandbox, find_bwrap
 
 EXIT_VERIFIED = 0
 EXIT_FAILED = 1
@@ -65,20 +71,27 @@ class VerifyResult:
     #: One human line per stage that ran, in order. Kept on the result rather than printed here so
     #: the function stays callable from a test without capturing stdout.
     stages: list[str] = field(default_factory=list)
+    #: Where the acceptance command ran, resolved: "none" (on the host) or "bwrap".
+    sandbox: str = "none"
 
 
 class _Stop(Exception):
     """End verification here with this exit code; the reason is already on the result."""
 
 
-def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None) -> VerifyResult:
+def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None,
+               sandbox: str = "auto", bwrap_path: str | None = None) -> VerifyResult:
     """Rebuild `run_dir`'s handback from its starting point and run its acceptance command on it.
 
     Writes `verify.json` and `verify.log` beside the run whenever the run directory exists, whatever
     the outcome: a verification that left no record is indistinguishable from one never attempted.
 
-    SECURITY: the acceptance command runs the patch's code on the host, unsandboxed, as the caller.
-    A `NO SANDBOX` warning goes to stderr before it starts. Nothing here claims isolation.
+    `sandbox` is "auto" (bwrap when `find_bwrap(bwrap_path)` finds one, otherwise "none"), "bwrap"
+    (refused with exit 2 when there is no binary) or "none".
+
+    SECURITY: with "none" the acceptance command runs the patch's code on the host, as the caller,
+    and a `NO SANDBOX` warning goes to stderr before it starts. With "bwrap" it runs inside
+    bubblewrap, which limits what it can see and write -- no more than that is claimed.
     """
     started = time.monotonic()
     run_dir = Path(run_dir).expanduser().resolve()
@@ -87,7 +100,7 @@ def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None) ->
                           command_exit=None, duration_s=0.0)
     captured: list[str] = []
     try:
-        _verify(run_dir, timeout, out, result, captured)
+        _verify(run_dir, timeout, out, result, captured, sandbox, bwrap_path)
     except _Stop:
         pass
     result.verified = result.exit_code == EXIT_VERIFIED
@@ -99,11 +112,27 @@ def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None) ->
 
 # ------------------------------------------------------------------ the steps
 def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
-            captured: list[str]) -> None:
+            captured: list[str], sandbox: str, bwrap_path: str | None) -> None:
     def stop(code: int, *reasons: str) -> None:
         result.exit_code = code
         result.reasons.extend(reasons)
         raise _Stop
+
+    # The sandbox is settled before anything else, so a requested bwrap that is not there ends the
+    # verification before a tree is copied or a command is run -- not after the rebuild, and never
+    # by quietly falling back to the host.
+    if sandbox == "auto":
+        kind = "bwrap" if find_bwrap(bwrap_path) else "none"
+    elif sandbox in ("none", "bwrap"):
+        kind = sandbox
+    else:
+        stop(EXIT_CANNOT, f"unknown sandbox '{sandbox}'")
+    result.sandbox = kind
+    if kind == "bwrap" and not find_bwrap(bwrap_path):
+        try:
+            build_sandbox("bwrap", bwrap_path)
+        except SandboxError as error:
+            stop(EXIT_CANNOT, str(error))
 
     # Inputs come from trajectory.json, never result.json: the verdict-facing subset does not carry
     # the `run` block, so a verifier reading it would have nothing to rebuild from.
@@ -154,6 +183,9 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
             worktree_repo = task_root
             result.stages.append(f"rebuild: worktree at {base_sha}")
             task = None
+            # A worktree's `.git` is a file pointing into the repository; without the repository
+            # bound, git inside the sandbox cannot resolve the tree at all.
+            binds = [task_root]
         else:
             try:
                 task = load_task(task_root)
@@ -169,6 +201,7 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
                                   f"(recorded {started_from}, now {tree_digest(task.tree_src)})")
             shutil.copytree(task.tree_src, tree, symlinks=True)
             result.stages.append("rebuild: copied the task's starting tree")
+            binds = task.sandbox_binds
 
         applied, how = _apply(patch, tree)
         if not applied:
@@ -184,15 +217,20 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
                               f"(rebuilt {rebuilt}, handback {expected})")
         result.stages.append(f"tree: rebuilt {rebuilt} matches the handback")
 
+        try:
+            box = build_sandbox(kind, bwrap_path, share_net=False, binds=binds)
+        except SandboxError as error:
+            stop(EXIT_CANNOT, str(error))
+
         if task is not None:
             if not task.oracle_cmd:
                 stop(EXIT_CANNOT, "task declares no oracle_cmd")
             result.command = task.oracle_cmd
             work = _stage(task, tree, scratch / "stage")
-            print(NO_SANDBOX_WARNING, file=sys.stderr)
+            _announce(box, work, result, stop)
             began = time.monotonic()
             try:
-                code, output = _run_oracle(task, work, timeout=timeout)
+                code, output = _run_oracle(task, work, timeout=timeout, sandbox=box)
             except subprocess.TimeoutExpired as expired:
                 captured.append(_text(expired.stdout) + _text(expired.stderr))
                 _timed_out(result, timeout, stop)
@@ -202,11 +240,10 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
             if not command:
                 stop(EXIT_CANNOT, "record has no test_cmd")
             result.command = command
-            print(NO_SANDBOX_WARNING, file=sys.stderr)
+            _announce(box, tree, result, stop)
             began = time.monotonic()
             try:
-                done = subprocess.run(command, shell=True, cwd=str(tree), timeout=timeout,
-                                      capture_output=True, text=True)
+                done = box.run(command, tree, timeout)
             except subprocess.TimeoutExpired as expired:
                 captured.append(_text(expired.stdout) + _text(expired.stderr))
                 _timed_out(result, timeout, stop)
@@ -225,6 +262,25 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
             root.rmdir()  # only when empty: a caller's --out may hold other things
         except OSError:
             pass
+
+
+def _announce(box, workdir: Path, result: VerifyResult, stop) -> None:
+    """Say where the acceptance command is about to run, and refuse a sandbox that cannot start.
+
+    The host is announced on stderr, every time. A bwrap that is present but cannot start (user
+    namespaces disabled, say) is probed first: otherwise every acceptance command would fail inside
+    it and a working patch would read as a failing one -- a 1 for what is really a 2.
+    """
+    if box.name == "none":
+        print(NO_SANDBOX_WARNING, file=sys.stderr)
+        return
+    ok, note = box.plan(workdir)
+    if not ok:
+        result.stages.append(f"sandbox: bubblewrap did not start ({note})")
+        stop(EXIT_CANNOT, f"bubblewrap did not start: {note}")
+    binds = ", ".join(box.binds) if box.binds else "none"
+    result.stages.append(f"sandbox: bubblewrap ({box.binary}); network unshared; "
+                         f"read-only extra binds: {binds}")
 
 
 def _timed_out(result: VerifyResult, timeout: int, stop) -> None:
@@ -296,6 +352,7 @@ def _write_record(run_dir: Path, result: VerifyResult, timeout: int, output: str
         "duration_s": result.duration_s,
         "verified_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "timeout": timeout,
+        "sandbox": result.sandbox,
     }
     try:
         (run_dir / "verify.json").write_text(json.dumps(payload, indent=2) + "\n")
