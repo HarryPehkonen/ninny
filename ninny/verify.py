@@ -73,6 +73,8 @@ class VerifyResult:
     stages: list[str] = field(default_factory=list)
     #: Where the acceptance command ran, resolved: "none" (on the host) or "bwrap".
     sandbox: str = "none"
+    #: Extra paths bound read-only into bwrap, in addition to the task's / repository's own.
+    binds: list[str] = field(default_factory=list)
 
 
 class _Stop(Exception):
@@ -80,7 +82,8 @@ class _Stop(Exception):
 
 
 def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None,
-               sandbox: str = "auto", bwrap_path: str | None = None) -> VerifyResult:
+               sandbox: str = "auto", bwrap_path: str | None = None,
+               bind: list[str] | None = None) -> VerifyResult:
     """Rebuild `run_dir`'s handback from its starting point and run its acceptance command on it.
 
     Writes `verify.json` and `verify.log` beside the run whenever the run directory exists, whatever
@@ -100,7 +103,7 @@ def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None,
                           command_exit=None, duration_s=0.0)
     captured: list[str] = []
     try:
-        _verify(run_dir, timeout, out, result, captured, sandbox, bwrap_path)
+        _verify(run_dir, timeout, out, result, captured, sandbox, bwrap_path, bind)
     except _Stop:
         pass
     result.verified = result.exit_code == EXIT_VERIFIED
@@ -112,7 +115,8 @@ def verify_run(run_dir: Path, *, timeout: int = 600, out: Path | None = None,
 
 # ------------------------------------------------------------------ the steps
 def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
-            captured: list[str], sandbox: str, bwrap_path: str | None) -> None:
+            captured: list[str], sandbox: str, bwrap_path: str | None,
+            bind: list[str] | None) -> None:
     def stop(code: int, *reasons: str) -> None:
         result.exit_code = code
         result.reasons.extend(reasons)
@@ -121,18 +125,11 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
     # The sandbox is settled before anything else, so a requested bwrap that is not there ends the
     # verification before a tree is copied or a command is run -- not after the rebuild, and never
     # by quietly falling back to the host.
-    if sandbox == "auto":
-        kind = "bwrap" if find_bwrap(bwrap_path) else "none"
-    elif sandbox in ("none", "bwrap"):
-        kind = sandbox
-    else:
-        stop(EXIT_CANNOT, f"unknown sandbox '{sandbox}'")
-    result.sandbox = kind
-    if kind == "bwrap" and not find_bwrap(bwrap_path):
-        try:
-            build_sandbox("bwrap", bwrap_path)
-        except SandboxError as error:
-            stop(EXIT_CANNOT, str(error))
+    kind, refusal = resolve_sandbox(sandbox, bwrap_path)
+    if kind:
+        result.sandbox = kind
+    if refusal:
+        stop(EXIT_CANNOT, refusal)
 
     # Inputs come from trajectory.json, never result.json: the verdict-facing subset does not carry
     # the `run` block, so a verifier reading it would have nothing to rebuild from.
@@ -202,8 +199,10 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
             shutil.copytree(task.tree_src, tree, symlinks=True)
             result.stages.append("rebuild: copied the task's starting tree")
             binds = task.sandbox_binds
+        binds = _extra_binds(binds, bind, stop)
+        result.binds = list(binds)
 
-        applied, how = _apply(patch, tree)
+        applied, how = apply_patch(patch, tree)
         if not applied:
             result.stages.append(f"patch: does not apply ({how})")
             stop(EXIT_FAILED, "patch does not apply")
@@ -264,6 +263,28 @@ def _verify(run_dir: Path, timeout: int, out: Path | None, result: VerifyResult,
             pass
 
 
+def resolve_sandbox(sandbox: str, bwrap_path: str | None) -> tuple[str, str]:
+    """Where the acceptance command will run, settled before anything is copied: (kind, refusal).
+
+    `kind` is "bwrap" or "none" ("" for an unknown name); `refusal` is "" when the command can run
+    there, otherwise the exit-2 reason. "auto" is bwrap when `find_bwrap(bwrap_path)` finds a binary
+    and the host otherwise; an explicit "bwrap" with no binary is refused, never quietly downgraded.
+    Shared by `verify` and `verify-patch`, so the two doors cannot disagree about it.
+    """
+    if sandbox == "auto":
+        kind = "bwrap" if find_bwrap(bwrap_path) else "none"
+    elif sandbox in ("none", "bwrap"):
+        kind = sandbox
+    else:
+        return "", f"unknown sandbox '{sandbox}'"
+    if kind == "bwrap" and not find_bwrap(bwrap_path):
+        try:
+            build_sandbox("bwrap", bwrap_path)
+        except SandboxError as error:
+            return kind, str(error)
+    return kind, ""
+
+
 def _announce(box, workdir: Path, result: VerifyResult, stop) -> None:
     """Say where the acceptance command is about to run, and refuse a sandbox that cannot start.
 
@@ -283,13 +304,30 @@ def _announce(box, workdir: Path, result: VerifyResult, stop) -> None:
                          f"read-only extra binds: {binds}")
 
 
+def _extra_binds(binds: list[str], extra: list[str] | None, stop) -> list[str]:
+    """Add caller-named read-only binds. A missing path is a "cannot verify", not a later bwrap
+    failure that reads as a failing patch: a toolchain under $HOME is common, and a typo in a
+    --bind must not be blamed on the code under test."""
+    out = list(binds)
+    for raw in (extra or []):
+        path = Path(raw).expanduser().resolve()
+        if not path.exists():
+            stop(EXIT_CANNOT, f"bind path does not exist: {path}")
+        out.append(str(path))
+    return out
+
+
 def _timed_out(result: VerifyResult, timeout: int, stop) -> None:
     result.stages.append(f"acceptance: `{result.command}` cut off after {timeout}s")
     stop(EXIT_FAILED, f"acceptance command timed out after {timeout}s")
 
 
-def _apply(patch: Path, tree: Path) -> tuple[bool, str]:
-    """Apply `patch` inside `tree`: `git apply` first, `patch` as the fallback. (applied, how)."""
+def apply_patch(patch: Path, tree: Path) -> tuple[bool, str]:
+    """Apply `patch` inside `tree`: `git apply` first, `patch` as the fallback. (applied, how).
+
+    Public because `ninny verify-patch` applies a caller's patch the same way: one definition of
+    "applies", so a patch cannot verify through one door and fail through the other.
+    """
     if patch.read_text(errors="replace") == NO_CHANGES:
         return True, "the run changed nothing"
     # A task's scratch tree is not a repository, and `git apply` run inside some OTHER repository's
@@ -302,7 +340,8 @@ def _apply(patch: Path, tree: Path) -> tuple[bool, str]:
         return True, "git apply"
     why = f"git apply: {git.stderr.strip()[:200]}"
     try:
-        fallback = subprocess.run(["patch", "-p1", "--batch", "--forward", "-i", str(patch)],
+        fallback = subprocess.run(["patch", "-p1", "--batch", "--forward", "--fuzz=0",
+                                   "-i", str(patch)],
                                   cwd=str(tree), capture_output=True, text=True)
     except OSError as error:
         return False, f"{why}; patch: {error}"
@@ -353,6 +392,7 @@ def _write_record(run_dir: Path, result: VerifyResult, timeout: int, output: str
         "verified_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "timeout": timeout,
         "sandbox": result.sandbox,
+        "binds": result.binds,
     }
     try:
         (run_dir / "verify.json").write_text(json.dumps(payload, indent=2) + "\n")

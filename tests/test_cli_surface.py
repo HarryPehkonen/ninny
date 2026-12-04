@@ -19,7 +19,8 @@ from ninny.cli import build_parser
 
 #: Every command `main()` can dispatch. Adding one means adding it here and joining the
 #: shared-flag loop in `build_parser`; the second is what this checks.
-COMMANDS = ("run", "check", "verify-task", "runner", "doctor", "verdict", "verify")
+COMMANDS = ("run", "check", "verify-task", "runner", "doctor", "verdict", "verify",
+            "verify-patch")
 
 
 def argv_for(command: str) -> list[str]:
@@ -28,6 +29,8 @@ def argv_for(command: str) -> list[str]:
         return [command, "--tree", "somewhere"]
     if command in ("verdict", "verify"):
         return [command, "somewhere"]
+    if command == "verify-patch":
+        return [command, "--repo", "r", "--base", "HEAD", "--patch", "p", "--test-cmd", "true"]
     if command == "run":
         return [command, "--model", "some/model"]  # --model is the one required argument
     return [command]

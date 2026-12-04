@@ -161,6 +161,33 @@ its own subject is not evidence.
 Moved to `references/task-layout.md` -- read it when you are adding a task, editing
 `task.toml`, or asking why a write was refused.
 
+## Verifying a patch another agent wrote (`ninny verify-patch`)
+
+When Hermes drives Claude Code (or any other agent) and that agent hands back a diff instead of a Ninny
+run, prove the diff before applying it:
+
+```bash
+# 1. Claude Code works in its own checkout and writes its change as a patch against a named base:
+BASE=$(git -C ~/src/myrepo rev-parse HEAD)
+git -C <claude-code-checkout> diff "$BASE" > /tmp/handoff/fix.diff
+# 2. Ninny rebuilds it on a fresh worktree at that base and runs the repository's gate there:
+python3 -m ninny verify-patch --repo ~/src/myrepo --base "$BASE" --patch /tmp/handoff/fix.diff \
+    --test-cmd "bash scripts/gate.sh --tier fast"
+    # 0 verified | 1 failed (does not apply / command non-zero / timed out) | 2 cannot verify.
+    # Writes /tmp/handoff/fix.diff.verify.json + fix.diff.verify.log beside the patch, always.
+    # Last stdout line is JSON: route on "exit" and "verified", read "reasons".
+# 3. Apply it only on 0:
+git -C ~/src/myrepo apply /tmp/handoff/fix.diff
+```
+
+Without `--expect-tree`, `verified` means only "applies to that base and the command exits 0" -- there
+is no handback to compare. Pass `--expect-tree <tree_digest>` when the agent also reported the digest of
+the tree it ended with. The command runs inside bubblewrap when one is found; `--sandbox none` runs it
+on the host and prints `NO SANDBOX`. `--bind PATH` (repeatable) exposes a toolchain under `$HOME`
+read-only; otherwise bwrap hides it and a good patch can look like a failing one. bwrap limits what the
+command sees; it does not make the patch safe. `git diff` does not include untracked files: have the agent `git add -A` and use
+`git diff --cached "$BASE"` when the change creates files.
+
 ## Working on a real repository (`ninny run --repo`)
 
 The second door: same loop, same recorder, same exit-code contract, same record, same `ninny verdict`,

@@ -58,6 +58,21 @@ class VerifyInsideTheSandbox(unittest.TestCase):
         self.assertEqual(result.exit_code, EXIT_CANNOT)
         self.assertIn("unknown sandbox 'docker'", result.reasons)
 
+    @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed")
+    def test_an_extra_bind_is_recorded_and_visible(self):
+        extra = self.root / "toolchain"
+        extra.mkdir()
+        (extra / "marker").write_text("here")
+        result, record, _ = self.verify(sandbox="bwrap", bind=[str(extra)])
+        self.assertEqual(result.exit_code, EXIT_VERIFIED, result.reasons)
+        self.assertEqual(record["binds"], [str(extra)])
+        self.assertTrue(any(str(extra) in line for line in result.stages), result.stages)
+
+    def test_a_missing_bind_is_cannot_verify(self):
+        result, _, _ = self.verify(sandbox="none", bind=["/nonexistent/toolchain"])
+        self.assertEqual(result.exit_code, EXIT_CANNOT)
+        self.assertIn("bind path does not exist", "; ".join(result.reasons))
+
     def test_auto_resolves_to_one_of_the_two(self):
         result, record, _ = self.verify(sandbox="auto")
         self.assertIn(record["sandbox"], {"none", "bwrap"})

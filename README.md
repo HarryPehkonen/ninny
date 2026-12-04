@@ -275,6 +275,33 @@ verification (`not independently verified`), a failed one (`independent verifica
 or a stale one (`verification is stale: diff.patch changed since it was verified`) is exit 1, never a
 pass. The verdict line carries `"verified": true|false` and `"verification": "<path>"|null`.
 
+### Verifying another agent's patch
+
+`verify` replays a run Ninny recorded. `verify-patch` is the other door, for a patch that came from
+somewhere else -- Claude Code driven by Hermes, a human, another harness -- and needs proving before it
+is applied:
+
+```bash
+python3 -m ninny verify-patch --repo ~/src/myrepo --base 1a2b3c4 --patch fix.diff \
+    --test-cmd "bash scripts/gate.sh --tier fast"
+```
+
+It makes a fresh worktree of `--repo` at `--base`, applies `--patch` (a `git diff` or `diff -u`, `-p1`;
+`git apply`, then `patch`, exactly as `verify` does), and runs `--test-cmd` in that worktree. Same exit
+codes as `verify`: `0` verified, `1` it ran and failed (the patch does not apply, the tree does not
+match `--expect-tree`, the command exited non-zero or timed out), `2` it could not run (not a
+repository, the base commit is gone, a requested bwrap is missing). One line per stage, then one JSON
+line with `"kind": "patch"`. `fix.diff.verify.json` and `fix.diff.verify.log` are written beside the
+patch every time, exit 2 included.
+
+**Without `--expect-tree`, `verified` means only "this patch applies to that base and the command exits
+0".** There is no handback to compare, so nothing is said about one. With `--expect-tree <digest>` the
+rebuilt tree's `tree_digest` must also equal it. The sandbox works as it does for `verify`: bubblewrap
+by default when found (the repository bound read-only), `--sandbox none` on the host with `NO SANDBOX`
+on stderr. `--bind PATH` (repeatable) adds a read-only path to bwrap -- use it when the toolchain lives
+under `$HOME`, which bwrap otherwise hides. bwrap limits what the command sees; it does not make the
+patch safe.
+
 ### The log, and the index
 
 The run directory answers *what happened in this run*. It does not answer *what has Ninny

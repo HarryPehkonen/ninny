@@ -2,7 +2,8 @@
 
 This is the manual for the tool, written so that a clone of this repository and a Python
 interpreter are the whole requirement. If you are an agent being pointed at this file: the
-short version is `doctor`, `verify-task`, `run`, `verify`, `verdict`, and the exit codes are the API.
+short version is `doctor`, `verify-task`, `run`, `verify`, `verdict`, and the exit codes are the API;
+`verify-patch` is the same check for a patch Ninny did not produce.
 `verify` comes after the run and before the verdict: a `verdict` with no current `verify.json` is
 exit 1, never a pass.
 
@@ -39,7 +40,7 @@ python3 -m ninny doctor
   answers it either way. A run without a sandbox is still a run, but the number it produces is not attributable,
   because the answer was inside the tree the whole time. Ninny says so when it starts.
 
-## The six commands
+## The seven commands
 
 ```bash
 python3 -m ninny doctor                        # what this machine can do, and where the model is
@@ -49,6 +50,8 @@ python3 -m ninny run --task tasks/roman --model <model-id> \
 python3 -m ninny check --task tasks/roman --tree runs/roman/arm1/tree   # grade the ARTIFACT against the oracle
 python3 -m ninny verify runs/roman/arm1        # REBUILD the handback, then run acceptance: 0 verified | 1 failed | 2 cannot verify
 python3 -m ninny verdict runs/roman/arm1       # grade the HANDBACK: 0 artifact | 1 unproven | 2 nothing
+python3 -m ninny verify-patch --repo R --base SHA --patch fix.diff --test-cmd CMD
+                                               # someone else's patch: applies to SHA + CMD passes? 0 | 1 | 2
 ```
 
 The order matters. `verify` writes `verify.json` beside the run, naming the `diff.patch` it verified by
@@ -307,6 +310,43 @@ time. bwrap limits what the command can see and write; it does not make the patc
 records `"sandbox": "bwrap"|"none"` and the sha256 of the `diff.patch` it verified (`patch_sha256`); `verdict` reads
 it and exits 0 only when it says `verified: true` for the patch beside it now. A missing, failed or stale
 verification is exit 1, never a pass -- so run `verify` after the run and before the `verdict`.
+
+## `verify-patch` verifies a patch Ninny did not produce
+
+```bash
+python3 -m ninny verify-patch --repo PATH --base SHA --patch FILE --test-cmd CMD \
+    [--expect-tree DIGEST] [--timeout N] [--out PATH] [--record DIR] \
+    [--sandbox auto|none|bwrap] [--bwrap-path PATH] [--bind PATH]
+```
+
+No run record, no model, no `trajectory.json`: a repository, a base commit, a unified diff against it
+(`git diff` or `diff -u`, applied `-p1`), and the acceptance command. It makes a worktree of `--repo`
+at `--base` under `$TMPDIR/ninny-verify-patch/<patch-stem>` (or `--out`, which may be neither inside
+the repository nor in the patch's directory), applies the patch the way `verify` does, compares the
+rebuilt tree with `--expect-tree` when one is given, runs `--test-cmd` in the worktree, and removes the
+worktree afterwards (a failed removal is a stage note, never a failed verification).
+
+| exit | meaning |
+| --- | --- |
+| 0 | verified: the patch applies to `--base`, the tree matches `--expect-tree` if one was given, and `--test-cmd` exited 0 |
+| 1 | ran and failed: `patch does not apply`, `rebuilt tree does not match --expect-tree`, `acceptance command exited N`, or `acceptance command timed out after Ns` |
+| 2 | could not run: `not a git repository: <path>`, `base commit unavailable: <base>`, no such patch file, or a requested bwrap that is missing or will not start -- nothing was learned about the patch |
+
+Without `--expect-tree`, `verified` means "applies to the base and the command exits 0" and nothing
+about any handback. The records are `<patch>.verify.json` (`kind: "patch"`, `verified`, `exit`,
+`reasons`, `repo`, `base_sha` as a full sha, `patch_sha256`, `tree_sha256`, `expected_tree_sha256`,
+`command`, `command_exit`, `sandbox`, `stages`, `verified_at`, `timeout`, `record`) and
+`<patch>.verify.log` (both streams of the command), written beside the patch -- or in `--record DIR` --
+on every outcome, exit 2 included. The last stdout line is one JSON object with `kind`, `verified`,
+`exit`, `repo`, `base_sha`, `patch_sha256`, `tree_sha256`, `command`, `command_exit`, `sandbox` and
+`reasons`.
+
+The sandbox is resolved exactly as for `verify`, before anything is copied: bubblewrap by default when
+found, with the repository bound read-only so the worktree's `.git` resolves; `--sandbox bwrap` with no
+binary is exit 2 and runs nothing; `--sandbox none` runs the command on the host, as you, and prints
+`NO SANDBOX`. `--bind PATH` (repeatable) adds a read-only path to bwrap for a toolchain installed under
+`$HOME`, which bwrap otherwise hides. bwrap limits what the command can see and write; it does not make
+the patch safe.
 
 ## Reproducing a number
 

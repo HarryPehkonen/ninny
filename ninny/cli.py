@@ -4,6 +4,8 @@
     ninny check       [--task TASK] --tree TREE              run the oracle, outside the tree
     ninny verify-task [--task TASK] [--fixed TREE]           prove the task grades correctly
     ninny verify      RUN [--sandbox auto|none|bwrap]        rebuild a handback, run its acceptance
+    ninny verify-patch --repo R --base SHA --patch F --test-cmd C
+                                                             verify a patch Ninny did not produce
     ninny doctor                                             what this machine can do
 
 `--task` defaults to `./.ninny`, so a project that keeps its fixtures there needs no flag.
@@ -635,7 +637,7 @@ def cmd_verify_run(args: argparse.Namespace) -> int:
     run_dir = Path(args.run).expanduser()
     out = Path(args.out).expanduser() if args.out else None
     result = verify_run(run_dir, timeout=args.timeout, out=out,
-                        sandbox=args.sandbox, bwrap_path=args.bwrap_path)
+                        sandbox=args.sandbox, bwrap_path=args.bwrap_path, bind=args.bind)
     for line in result.stages:
         print(line)
     if result.exit_code == EXIT_VERIFIED:
@@ -649,6 +651,44 @@ def cmd_verify_run(args: argparse.Namespace) -> int:
                       "reasons": result.reasons}))
     _record(args, verdict={EXIT_VERIFIED: "verified", EXIT_FAILED: "not-verified"}.get(
         result.exit_code, "cannot-verify"), run_dir=run_dir.resolve())
+    return result.exit_code
+
+
+# --------------------------------------------------------------- verify-patch
+def cmd_verify_patch(args: argparse.Namespace) -> int:
+    """Apply a patch Ninny did not produce to a named base, and run the repository's gate on it.
+
+    The other door into `verify`: no run record, no model, just a repository, a commit, a patch file
+    and a command. Same contract -- 0 verified, 1 ran and failed, 2 could not run -- with one line per
+    stage and a JSON object as the last line of stdout. Without `--expect-tree`, verified means
+    "applies to the base and the command exits 0", and nothing about any handback.
+    """
+    from .verify_patch import EXIT_FAILED, EXIT_VERIFIED, verify_patch
+
+    result = verify_patch(
+        args.repo, args.base, args.patch, args.test_cmd, expect_tree=args.expect_tree,
+        timeout=args.timeout, out=Path(args.out).expanduser() if args.out else None,
+        sandbox=args.sandbox, bwrap_path=args.bwrap_path, bind=args.bind,
+        record_dir=Path(args.record).expanduser() if args.record else None)
+    for line in result.stages:
+        print(line)
+    if result.exit_code == EXIT_VERIFIED:
+        what = "tree matches --expect-tree, " if result.expected_tree_sha256 else ""
+        print(f"verified: patch applies to the base, {what}acceptance exit {result.command_exit}")
+    elif result.exit_code == EXIT_FAILED:
+        print(f"not verified: {'; '.join(result.reasons)}")
+    else:
+        print(f"cannot verify: {'; '.join(result.reasons)}")
+    if result.record:
+        print(f"record: {result.record}")
+    print(json.dumps({"kind": "patch", "verified": result.verified, "exit": result.exit_code,
+                      "repo": result.repo, "base_sha": result.base_sha,
+                      "patch_sha256": result.patch_sha256, "tree_sha256": result.tree_sha256,
+                      "command": result.command, "command_exit": result.command_exit,
+                      "sandbox": result.sandbox, "binds": result.binds,
+                      "reasons": result.reasons}))
+    _record(args, verdict={EXIT_VERIFIED: "verified", EXIT_FAILED: "not-verified"}.get(
+        result.exit_code, "cannot-verify"))
     return result.exit_code
 
 
@@ -1059,7 +1099,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="where the acceptance command runs: auto (default) is bwrap when a binary is found, "
              "otherwise none; none runs it on the host as you and prints NO SANDBOX")
     verify_run_parser.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")
+    verify_run_parser.add_argument("--bind", action="append", metavar="PATH",
+                                   help="extra path to bind read-only into bwrap (repeatable); use "
+                                        "for a toolchain installed under $HOME")
     verify_run_parser.set_defaults(func=cmd_verify_run)
+
+    patch_parser = sub.add_parser(
+        "verify-patch",
+        help="apply a patch Ninny did not produce to a base commit and run the acceptance command "
+             "(inside bubblewrap when available): 0 verified, 1 failed, 2 cannot verify")
+    patch_parser.add_argument("--repo", required=True, help="the git repository the patch is for")
+    patch_parser.add_argument("--base", required=True,
+                              help="the commit the patch was written against (must still exist)")
+    patch_parser.add_argument("--patch", required=True,
+                              help="a unified diff against --base (`git diff` or `diff -u`, -p1)")
+    patch_parser.add_argument("--test-cmd", required=True,
+                              help="the acceptance command, run in the rebuilt worktree")
+    patch_parser.add_argument("--expect-tree",
+                              help="a tree_digest the rebuilt tree must equal; without it, "
+                                   "verified means only: applies to base and the command exits 0")
+    patch_parser.add_argument("--timeout", type=int, default=600,
+                              help="seconds for the acceptance command (default 600)")
+    patch_parser.add_argument("--out", help="scratch root, outside the repository and the patch's "
+                                            "directory (default: $TMPDIR/ninny-verify-patch/<stem>)")
+    patch_parser.add_argument("--record", help="directory for <patch>.verify.json and "
+                                               "<patch>.verify.log (default: beside the patch)")
+    patch_parser.add_argument(
+        "--sandbox", choices=["auto", "none", "bwrap"], default="auto",
+        help="where the acceptance command runs: auto (default) is bwrap when a binary is found, "
+             "otherwise none; none runs it on the host as you and prints NO SANDBOX")
+    patch_parser.add_argument("--bwrap-path", help="path to a bwrap binary, if it is not on PATH")
+    patch_parser.add_argument("--bind", action="append", metavar="PATH",
+                              help="extra path to bind read-only into bwrap (repeatable); use for "
+                                   "a toolchain installed under $HOME")
+    patch_parser.set_defaults(func=cmd_verify_patch)
 
     verify = sub.add_parser(
         "verify-task",
